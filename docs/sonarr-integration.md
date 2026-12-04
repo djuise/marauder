@@ -127,9 +127,12 @@ topics' checks. Ordinary topics keep their configured check interval and
 backoff. The Topics page shows a linked topic's state, next episode date, and
 next check time.
 
-Existing Sonarr topics created before the calendar migration have no reliable
-series/season identity in their stored rows. They keep their existing schedule
-until Sonarr grabs that topic URL again, at which point Marauder links them.
+For Sonarr topics created before the calendar migration, Marauder searches Grab
+history from their creation dates and links matching URLs to their instance,
+series, and season. A completed history scan with no match is retried after
+six hours. An unmatched topic keeps its previous schedule until a later Grab
+provides an episode ID. Very large history windows can exceed the Sonarr
+client's 16 MiB response limit and require a later Grab to link the topic.
 
 Each instance lives as its own row in the database (encrypted API key) and is
 editable at runtime — no restart, no env vars. Changes take effect on the next

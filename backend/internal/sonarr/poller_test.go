@@ -321,6 +321,7 @@ func TestPoller_RetriesFailedTopicCreation(t *testing.T) {
 type fakeSchedules struct {
 	items       map[uuid.UUID]repo.SonarrSchedule
 	bindErrOnce error
+	unlinked    []*domain.Topic
 }
 
 func (f *fakeSchedules) Bind(_ context.Context, topicID, instanceID uuid.UUID, seriesID, season, episode int) error {
@@ -344,6 +345,10 @@ func (f *fakeSchedules) ListByInstance(_ context.Context, id uuid.UUID) ([]repo.
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeSchedules) ListUnlinkedByUser(_ context.Context, _ uuid.UUID) ([]*domain.Topic, error) {
+	return f.unlinked, nil
 }
 
 func (f *fakeSchedules) ActivateDue(_ context.Context, id uuid.UUID, now time.Time) error {
@@ -420,6 +425,45 @@ func TestPoller_CalendarBindingRetryAndImport(t *testing.T) {
 	p.syncCalendar(context.Background(), inst)
 	if got := schedules.items[topics.created[0].ID]; got.State != "waiting" || got.NextEpisodeAt == nil {
 		t.Fatalf("after import=%+v", got)
+	}
+}
+
+func TestPoller_BackfillsOldSonarrTopicAndRetriesHistoryFailure(t *testing.T) {
+	created := time.Now().UTC().Add(-48 * time.Hour)
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/history/since":
+			if fail.Swap(false) {
+				http.Error(w, "temporary", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]HistoryRecord{
+				{ID: 1, Date: created.Add(time.Minute), EpisodeID: 31, Data: HistoryData{NzbInfoURL: fakeURL}},
+				{ID: 2, Date: created.Add(2 * time.Minute), EpisodeID: 32, Data: HistoryData{NzbInfoURL: fakeURL}},
+			})
+		case "/api/v3/episode/31":
+			_ = json.NewEncoder(w).Encode(Episode{ID: 31, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 3})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	owner := uuid.New()
+	inst := baseInstance(srv.URL, owner)
+	old := &domain.Topic{ID: uuid.New(), UserID: owner, URL: fakeURL, CreatedAt: created, Extra: map[string]any{"source": "sonarr"}}
+	store := &fakeSchedules{unlinked: []*domain.Topic{old}}
+	p := newTestPoller(&fakeInstances{}, fakeAdmin{}, &fakeTopics{})
+	p.SetSchedules(store)
+	p.backfillOldTopics(context.Background(), inst)
+	if len(store.items) != 0 {
+		t.Fatal("history API error created a schedule")
+	}
+	p.backfillOldTopics(context.Background(), inst)
+	got := store.items[old.ID]
+	if got.InstanceID != inst.ID || got.SeriesID != 7 || got.SeasonNumber != 2 || got.FirstEpisodeNumber != 3 {
+		t.Fatalf("backfilled schedule=%+v", got)
 	}
 }
 

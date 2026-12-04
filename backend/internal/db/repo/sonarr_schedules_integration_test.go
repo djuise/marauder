@@ -27,8 +27,16 @@ func TestIntegration_SonarrScheduleControlsOnlyLinkedTopic(t *testing.T) {
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM sonarr_instances WHERE id=$1`, instanceID) })
 	schedules := NewSonarrSchedules(pool)
 	topics := NewTopics(pool)
+	unlinked, err := schedules.ListUnlinkedByUser(ctx, userID)
+	if err != nil || len(unlinked) != 1 || unlinked[0].ID != linked.ID {
+		t.Fatalf("unlinked Sonarr topics=%v err=%v", unlinked, err)
+	}
 	if err := schedules.Bind(ctx, linked.ID, instanceID, 7, 2, 3); err != nil {
 		t.Fatal(err)
+	}
+	unlinked, err = schedules.ListUnlinkedByUser(ctx, userID)
+	if err != nil || len(unlinked) != 0 {
+		t.Fatalf("bound topic still unlinked: %v err=%v", unlinked, err)
 	}
 	if got := dueIDs(t, topics, nil, linked.ID, ordinary.ID); got[linked.ID] || !got[ordinary.ID] {
 		t.Fatalf("pending schedule due set=%v", got)

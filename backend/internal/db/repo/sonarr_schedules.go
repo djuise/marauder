@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/artyomsv/marauder/backend/internal/domain"
 )
 
 // SonarrSchedule is the durable link between a season torrent and Sonarr.
@@ -82,6 +84,28 @@ const sonarrScheduleSelect = `s.topic_id, s.instance_id, s.series_id, s.season_n
 
 func (r *SonarrSchedules) ListByInstance(ctx context.Context, id uuid.UUID) ([]SonarrSchedule, error) {
 	return r.list(ctx, `SELECT `+sonarrScheduleSelect+` FROM sonarr_topic_schedules s JOIN topics t ON t.id=s.topic_id WHERE s.instance_id=$1`, id)
+}
+
+// ListUnlinkedByUser finds pre-calendar Sonarr topics whose original Grab can
+// be recovered from history. Manual topics are never enrolled implicitly.
+func (r *SonarrSchedules) ListUnlinkedByUser(ctx context.Context, userID uuid.UUID) ([]*domain.Topic, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+topicColumns+` FROM topics
+ WHERE user_id=$1 AND extra->>'source'='sonarr'
+ AND NOT EXISTS (SELECT 1 FROM sonarr_topic_schedules s WHERE s.topic_id=topics.id)
+ ORDER BY created_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*domain.Topic{}
+	for rows.Next() {
+		topic, err := scanTopic(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, topic)
+	}
+	return out, rows.Err()
 }
 
 // ActivateDue uses the last known calendar date when Sonarr is temporarily

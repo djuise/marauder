@@ -72,8 +72,9 @@ type Poller struct {
 	creds trackercreds.Store
 	// settings supplies the instance-wide defaults a new topic starts with.
 	// Nil-safe: without it topics are created with the built-in defaults.
-	settings  settingsReader
-	schedules scheduleStore
+	settings        settingsReader
+	schedules       scheduleStore
+	backfillAttempt map[uuid.UUID]time.Time
 
 	// newClient is injectable so tests can point at an httptest server.
 	newClient func(baseURL, apiKey string) *Client
@@ -88,6 +89,7 @@ type settingsReader interface {
 type scheduleStore interface {
 	Bind(ctx context.Context, topicID, instanceID uuid.UUID, seriesID, season, episode int) error
 	ListByInstance(ctx context.Context, id uuid.UUID) ([]repo.SonarrSchedule, error)
+	ListUnlinkedByUser(ctx context.Context, id uuid.UUID) ([]*domain.Topic, error)
 	ActivateDue(ctx context.Context, instanceID uuid.UUID, now time.Time) error
 	SetState(ctx context.Context, topicID uuid.UUID, state string, next *time.Time) error
 }
@@ -97,13 +99,14 @@ func (p *Poller) SetSchedules(store scheduleStore) { p.schedules = store }
 // New constructs a Poller.
 func New(log zerolog.Logger, master *crypto.MasterKey, instances instancesStore, admin adminResolver, topicsStore topicsStore, creds trackercreds.Store, settings settingsReader, httpTimeout time.Duration) *Poller {
 	return &Poller{
-		log:       log.With().Str("component", "sonarr-poller").Logger(),
-		master:    master,
-		instances: instances,
-		admin:     admin,
-		topics:    topicsStore,
-		creds:     creds,
-		settings:  settings,
+		log:             log.With().Str("component", "sonarr-poller").Logger(),
+		master:          master,
+		instances:       instances,
+		admin:           admin,
+		topics:          topicsStore,
+		creds:           creds,
+		settings:        settings,
+		backfillAttempt: map[uuid.UUID]time.Time{},
 		newClient: func(baseURL, apiKey string) *Client {
 			return NewClient(baseURL, apiKey, httpTimeout)
 		},
@@ -153,6 +156,7 @@ func (p *Poller) tick(ctx context.Context, lastPolled map[uuid.UUID]time.Time) {
 		}
 		p.pollOnce(ctx, inst)
 		if p.schedules != nil && inst.URL != "" && inst.APIKey != "" {
+			p.backfillOldTopics(ctx, inst)
 			p.syncCalendar(ctx, inst)
 		}
 		lastPolled[inst.ID] = now

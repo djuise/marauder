@@ -1940,6 +1940,22 @@ func TestRunCheck_SonarrAddFailureKeepsPreviousTorrent(t *testing.T) {
 	}
 }
 
+func TestSonarrLinkedTopicRetriesEveryThirtyMinutes(t *testing.T) {
+	f := newFixture(t, singlePayloadTracker("c12fe1c06bba254a9dc9f519b335aa7c1367a88a"))
+	f.topic.Extra = map[string]any{"source": "sonarr", "sonarr_linked": true}
+	f.topic.CheckIntervalSec = 900
+	f.topic.ConsecutiveErrors = 12
+	for _, failure := range []bool{false, true} {
+		if got := f.s.backoffDelay(f.topic, failure, errors.New("tracker unavailable")); got != 30*time.Minute {
+			t.Fatalf("failure=%t delay=%s, want 30m", failure, got)
+		}
+	}
+	ordinary := &domain.Topic{CheckIntervalSec: 900, Extra: map[string]any{}}
+	if got := f.s.backoffDelay(ordinary, false, nil); got != 15*time.Minute {
+		t.Fatalf("ordinary topic delay=%s, want 15m", got)
+	}
+}
+
 func TestRunCheck_UnknownNewInfohashKeepsPreviousTorrent(t *testing.T) {
 	const oldHash = "1111111111111111111111111111111111111111"
 	tr := singlePayloadTracker("invalid")

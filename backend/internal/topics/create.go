@@ -84,6 +84,9 @@ type CreateInput struct {
 	DownloadDir      string
 	Category         string
 	CheckIntervalSec int
+	// InitialCheckAt lets a calendar-managed creator park a new topic until
+	// its schedule is bound. Nil keeps the normal immediate first check.
+	InitialCheckAt *time.Time
 	// ReplaceOnUpdate opts the topic into the "replace previous version" policy
 	// (issue #101). Callers resolve its default before creating the topic.
 	// ReplaceDeleteData is an explicit choice about deleting the old data;
@@ -245,7 +248,7 @@ func BuildAndCreate(ctx context.Context, store Store, in CreateInput) (*Result, 
 		FollowTrackerTitle:        in.FollowTrackerTitle,
 		Extra:                     extra,
 		CheckIntervalSec:          interval,
-		NextCheckAt:               time.Now().UTC(),
+		NextCheckAt:               initialCheckAt(in.InitialCheckAt),
 		Status:                    domain.TopicStatusActive,
 	}
 
@@ -257,6 +260,13 @@ func BuildAndCreate(ctx context.Context, store Store, in CreateInput) (*Result, 
 		return nil, err
 	}
 	return &Result{Topic: created, Created: true}, nil
+}
+
+func initialCheckAt(at *time.Time) time.Time {
+	if at != nil {
+		return at.UTC()
+	}
+	return time.Now().UTC()
 }
 
 // resolveMetadata returns the poster URL and, when the user didn't supply a

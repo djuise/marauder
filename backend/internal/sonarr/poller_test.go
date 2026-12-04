@@ -318,6 +318,111 @@ func TestPoller_RetriesFailedTopicCreation(t *testing.T) {
 	}
 }
 
+type fakeSchedules struct {
+	items       map[uuid.UUID]repo.SonarrSchedule
+	bindErrOnce error
+}
+
+func (f *fakeSchedules) Bind(_ context.Context, topicID, instanceID uuid.UUID, seriesID, season, episode int) error {
+	if f.bindErrOnce != nil {
+		err := f.bindErrOnce
+		f.bindErrOnce = nil
+		return err
+	}
+	if f.items == nil {
+		f.items = map[uuid.UUID]repo.SonarrSchedule{}
+	}
+	f.items[topicID] = repo.SonarrSchedule{TopicID: topicID, InstanceID: instanceID, SeriesID: seriesID, SeasonNumber: season, FirstEpisodeNumber: episode, State: "pending"}
+	return nil
+}
+
+func (f *fakeSchedules) ListByInstance(_ context.Context, id uuid.UUID) ([]repo.SonarrSchedule, error) {
+	out := []repo.SonarrSchedule{}
+	for _, item := range f.items {
+		if item.InstanceID == id {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSchedules) ActivateDue(_ context.Context, id uuid.UUID, now time.Time) error {
+	for topicID, item := range f.items {
+		if item.InstanceID == id && item.State == "waiting" && item.NextEpisodeAt != nil && !item.NextEpisodeAt.After(now) {
+			item.State = "checking"
+			f.items[topicID] = item
+		}
+	}
+	return nil
+}
+
+func (f *fakeSchedules) SetState(_ context.Context, topicID uuid.UUID, state string, next *time.Time) error {
+	item := f.items[topicID]
+	item.State, item.NextEpisodeAt = state, next
+	f.items[topicID] = item
+	return nil
+}
+
+func TestPoller_CalendarBindingRetryAndImport(t *testing.T) {
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	var imported atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/history/since":
+			_ = json.NewEncoder(w).Encode([]HistoryRecord{
+				{ID: 1, Date: today.Add(time.Hour), EpisodeID: 31, Data: HistoryData{NzbInfoURL: fakeURL}},
+				{ID: 2, Date: today.Add(time.Hour + time.Second), EpisodeID: 32, SourceTitle: "latest variant", Data: HistoryData{NzbInfoURL: fakeURL}},
+			})
+		case "/api/v3/episode/31":
+			_ = json.NewEncoder(w).Encode(Episode{ID: 31, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 3})
+		case "/api/v3/episode/32":
+			_ = json.NewEncoder(w).Encode(Episode{ID: 32, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 4})
+		case "/api/v3/calendar", "/api/v3/episode":
+			fileID := 0
+			if imported.Load() {
+				fileID = 91
+			}
+			_ = json.NewEncoder(w).Encode([]Episode{{ID: 31, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 3, AirDate: today.Format("2006-01-02"), HasFile: imported.Load(), EpisodeFileID: fileID}, {ID: 32, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 4, AirDate: today.Add(7 * 24 * time.Hour).Format("2006-01-02")}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	owner := uuid.New()
+	past := today.Add(-time.Hour)
+	inst := baseInstance(srv.URL, owner)
+	inst.LastSeenAt = &past
+	instances := &fakeInstances{}
+	topics := &fakeTopics{}
+	schedules := &fakeSchedules{bindErrOnce: errors.New("write failed")}
+	p := newTestPoller(instances, fakeAdmin{}, topics)
+	p.SetSchedules(schedules)
+	p.pollOnce(context.Background(), inst)
+	if instances.cursors != nil || len(topics.created) != 1 {
+		t.Fatalf("failed bind advanced cursor or duplicated topic: cursor=%v created=%d", instances.cursors, len(topics.created))
+	}
+	if topics.created[0].NextCheckAt.Year() != 2100 {
+		t.Fatalf("new topic checked before calendar binding: %s", topics.created[0].NextCheckAt)
+	}
+	p.pollOnce(context.Background(), inst)
+	if instances.cursors[inst.ID] == nil || len(topics.created) != 1 {
+		t.Fatalf("binding retry failed: cursor=%v created=%d", instances.cursors, len(topics.created))
+	}
+	p.syncCalendar(context.Background(), inst)
+	item := schedules.items[topics.created[0].ID]
+	if item.SeriesID != 7 || item.SeasonNumber != 2 || item.State != "checking" {
+		t.Fatalf("schedule=%+v", item)
+	}
+	if item.FirstEpisodeNumber != 3 {
+		t.Fatalf("same-day pack started at episode %d, want 3", item.FirstEpisodeNumber)
+	}
+	imported.Store(true)
+	p.syncCalendar(context.Background(), inst)
+	if got := schedules.items[topics.created[0].ID]; got.State != "waiting" || got.NextEpisodeAt == nil {
+		t.Fatalf("after import=%+v", got)
+	}
+}
+
 // --- single-instance behaviour (via pollOnce) ----------------------------
 
 func TestPoller_CreatesTopic(t *testing.T) {

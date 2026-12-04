@@ -42,6 +42,7 @@ type Deps struct {
 	Deliveries      *repo.Deliveries
 	TopicEvents     *repo.TopicEvents
 	SonarrInstances *repo.SonarrInstances
+	SonarrSchedules *repo.SonarrSchedules
 	TrackerSettings *domains.Store
 	Settings        *repo.Settings
 	Audit           *repo.Audit
@@ -136,6 +137,7 @@ func NewRouter(d Deps) http.Handler {
 		Timeout:   10 * time.Second,
 		BaseURL:   d.Cfg.PublicBaseURL,
 	}
+	sonarrSchedulesH := &handlers.SonarrSchedules{Store: d.SonarrSchedules, BaseURL: d.Cfg.PublicBaseURL}
 	trackersH := &handlers.Trackers{BaseURL: d.Cfg.PublicBaseURL, Creds: d.Creds, Master: d.Master}
 	trackerDomainsH := &handlers.TrackerDomains{
 		Store:   d.TrackerSettings,
@@ -186,6 +188,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/trackers/search", trackersH.Search)
 
 			r.Get("/topics", topicsH.List)
+			r.Get("/topics/sonarr-schedules", sonarrSchedulesH.List)
 			r.Post("/topics", topicsH.Create)
 			r.Get("/topics/{id}", topicsH.Get)
 			r.Put("/topics/{id}", topicsH.Update)

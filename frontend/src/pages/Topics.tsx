@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence } from "framer-motion";
 import { Plus, Loader2 } from "lucide-react";
 
-import { api, type Topic } from "@/lib/api";
+import { api, type Topic, type SonarrSchedule } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { usePrefs } from "@/lib/prefs";
@@ -40,6 +40,12 @@ export function TopicsPage() {
     queryKey: QK.topics,
     queryFn: () => api.get<TopicsList>("/topics"),
   });
+  const { data: sonarrSchedules = [] } = useQuery({
+    queryKey: QK.sonarrSchedules,
+    queryFn: () => api.get<SonarrSchedule[]>("/topics/sonarr-schedules"),
+    refetchInterval: 60_000,
+  });
+  const scheduleByTopic = new Map((Array.isArray(sonarrSchedules) ? sonarrSchedules : []).map((s) => [s.topic_id, s]));
   const { data: clientsData } = useQuery({
     queryKey: QK.clients,
     queryFn: () => api.get<ClientsList>("/clients"),
@@ -70,15 +76,16 @@ export function TopicsPage() {
     onSuccess: (_data, id) => {
       useCheckStatus.getState().clear(id);
       qc.invalidateQueries({ queryKey: QK.topics });
+      qc.invalidateQueries({ queryKey: QK.sonarrSchedules });
     },
   });
   const pause = useMutation({
     mutationFn: (id: string) => api.post<void>(`/topics/${id}/pause`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: QK.topics }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.topics }); qc.invalidateQueries({ queryKey: QK.sonarrSchedules }); },
   });
   const resume = useMutation({
     mutationFn: (id: string) => api.post<void>(`/topics/${id}/resume`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: QK.topics }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.topics }); qc.invalidateQueries({ queryKey: QK.sonarrSchedules }); },
   });
   const recheck = useMutation({
     mutationFn: (id: string) => api.post<void>(`/topics/${id}/recheck`),
@@ -253,6 +260,7 @@ export function TopicsPage() {
                 <TopicRow
                   key={t.ID}
                   topic={t}
+                  sonarrSchedule={scheduleByTopic.get(t.ID)}
                   compact={compact}
                   selected={selected.has(t.ID)}
                   deletePending={del.isPending && del.variables === t.ID}

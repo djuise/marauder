@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import type { Topic } from "@/lib/api";
+import type { Topic, SonarrSchedule } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,6 +56,7 @@ export interface TopicRowActions {
 
 export interface TopicRowProps {
   topic: Topic;
+  sonarrSchedule?: SonarrSchedule;
   compact: boolean;
   selected: boolean;
   deletePending: boolean;
@@ -65,6 +66,7 @@ export interface TopicRowProps {
 
 export function TopicRow({
   topic,
+  sonarrSchedule,
   compact,
   selected,
   deletePending,
@@ -114,6 +116,7 @@ export function TopicRow({
             feedback a "Check now" click produces (the tick that runs it is
             up to a minute away), so compact-density users need it too. */}
         <TopicCheckStatus topicId={topic.ID} />
+        {sonarrSchedule && <SonarrScheduleStatus schedule={sonarrSchedule} />}
         {!compact && <TopicHistoryDisclosure topicId={topic.ID} />}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Badge variant="default" className="shrink-0 font-mono">
@@ -152,6 +155,20 @@ export function TopicRow({
         actions={actions}
       />
     </motion.div>
+  );
+}
+
+export function SonarrScheduleStatus({ schedule }: { schedule: SonarrSchedule }) {
+  const t = useT();
+  const state = schedule.topic_status === "paused" ? "paused" : schedule.state;
+  const nextEpisode = schedule.next_episode_at ? new Date(schedule.next_episode_at).toLocaleDateString() : "—";
+  const nextCheck = state === "paused" || state === "season_complete" || state === "pending"
+    ? "—" : new Date(schedule.next_check_at).toLocaleString();
+  return (
+    <div className="mt-1 text-xs text-muted-foreground">
+      {t(`topics.sonarrSchedule.${state}`)} · {t("topics.sonarrSchedule.nextEpisode")}: {nextEpisode}
+      {" · "}{t("topics.sonarrSchedule.nextCheck")}: {nextCheck}
+    </div>
   );
 }
 

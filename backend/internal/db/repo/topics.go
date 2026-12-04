@@ -244,7 +244,10 @@ UPDATE topics SET
     consecutive_errors = CASE WHEN $5 = '' THEN 0 ELSE consecutive_errors + 1 END,
     status            = CASE WHEN $5 = '' THEN 'active' ELSE 'error' END,
     updated_at        = now()
-WHERE id = $1 AND last_checked_at IS NOT DISTINCT FROM $7 AND next_check_at = $8`
+WHERE id = $1 AND last_checked_at IS NOT DISTINCT FROM $7 AND next_check_at = $8
+  AND status <> 'paused'
+  AND NOT EXISTS (SELECT 1 FROM sonarr_topic_schedules s
+                  WHERE s.topic_id = topics.id AND s.state <> 'checking')`
 	ct, err := r.pool.Exec(ctx, q, t.ID, hash, updated, nextCheckAt, errMsg, errCode, t.LastCheckedAt, t.NextCheckAt)
 	if err != nil {
 		return fmt.Errorf("topics: record check result: %w", err)
@@ -280,7 +283,11 @@ WHERE id = $1 AND last_checked_at IS NOT DISTINCT FROM $7 AND next_check_at = $8
 // moved on" in one shape regardless of which guard reported it.
 func (r *Topics) VerifyCheckState(ctx context.Context, t *domain.Topic) error {
 	const q = `SELECT 1 FROM topics
-WHERE id = $1 AND last_checked_at IS NOT DISTINCT FROM $2 AND next_check_at = $3`
+WHERE id = $1 AND last_checked_at IS NOT DISTINCT FROM $2 AND next_check_at = $3
+  AND status <> 'paused'
+  AND NOT EXISTS (SELECT 1 FROM sonarr_topic_schedules s
+                  JOIN sonarr_instances i ON i.id = s.instance_id
+                  WHERE s.topic_id = topics.id AND (s.state <> 'checking' OR NOT i.enabled))`
 	var one int
 	err := r.pool.QueryRow(ctx, q, t.ID, t.LastCheckedAt, t.NextCheckAt).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -725,6 +732,9 @@ func (r *Topics) DueForCheck(ctx context.Context, limit int, exclude []uuid.UUID
 	q := `SELECT ` + topicColumns + `
 FROM topics
 WHERE status IN ('active', 'error') AND next_check_at <= now()
+  AND NOT EXISTS (SELECT 1 FROM sonarr_topic_schedules s
+                  JOIN sonarr_instances i ON i.id = s.instance_id
+                  WHERE s.topic_id = topics.id AND (s.state <> 'checking' OR NOT i.enabled))
   AND NOT (id = ANY($2::uuid[]))
 ORDER BY next_check_at ASC
 LIMIT $1`

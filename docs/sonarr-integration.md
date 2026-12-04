@@ -96,6 +96,41 @@ base folder is not configured, Marauder sends the category without a relative
 `savepath` and lets qBittorrent use that category's configured save path.
 See [Replace previous version on update](replace-on-update.md#defaults-for-new-topics).
 
+## Calendar-driven season checks
+
+For new Sonarr Grab events that include an `episodeId`, Marauder resolves the
+episode through Sonarr and stores the instance, series, season, and first
+grabbed episode in `sonarr_topic_schedules`. This link survives restarts. A
+failed episode lookup or database write leaves the Grab cursor unchanged so
+the link is retried without creating a second topic.
+
+On every enabled-instance poll, Marauder reads `/api/v3/calendar` for a rolling
+180-day window and `/api/v3/episode?seriesId=…` for each linked series. The
+full episode list confirms imports and covers postponed dates or missing
+episodes outside the calendar window. Calendar/API errors retain the last
+stored schedule and are retried on the next poll. If a stored air date arrives
+while Sonarr is unavailable, Marauder starts checks from that cached date;
+the next successful sync can apply a postponed date.
+
+The season topic waits until the `airDate` calendar day. Once any episode on or
+before that day is missing an imported file, it checks the tracker every 30
+minutes, even after the torrent updates. It waits for the next episode only
+when **all** currently aired episodes have `hasFile=true` and a nonzero
+`episodeFileId` in Sonarr. Several episodes airing on one day must all be
+imported. A postponed date moves the next check. After all known episodes in
+the season are imported, the torrent is parked while the instance continues
+calendar polling; a later Grab can associate the same URL with a new season.
+
+Pausing a topic manually still suppresses checks; resuming it follows the
+stored Sonarr schedule. Disabling an instance also suppresses its linked
+topics' checks. Ordinary topics keep their configured check interval and
+backoff. The Topics page shows a linked topic's state, next episode date, and
+next check time.
+
+Existing Sonarr topics created before the calendar migration have no reliable
+series/season identity in their stored rows. They keep their existing schedule
+until Sonarr grabs that topic URL again, at which point Marauder links them.
+
 Each instance lives as its own row in the database (encrypted API key) and is
 editable at runtime — no restart, no env vars. Changes take effect on the next
 poll tick. **Go-forward on first enable** applies per instance: enabling an

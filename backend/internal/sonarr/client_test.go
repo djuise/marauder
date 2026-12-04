@@ -94,3 +94,39 @@ func TestClient_RefusesRedirect(t *testing.T) {
 		t.Fatal("expected an error when the endpoint redirects (SSRF guard), got nil")
 	}
 }
+
+func TestClient_CalendarAndEpisodes(t *testing.T) {
+	var calendarQuery, episodesQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "k" {
+			t.Error("API key header missing")
+		}
+		switch r.URL.Path {
+		case "/api/v3/calendar":
+			calendarQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`[{"id":31,"seriesId":7,"seasonNumber":2,"episodeNumber":3,"airDate":"2026-12-04"}]`))
+		case "/api/v3/episode":
+			episodesQuery = r.URL.Query().Get("seriesId")
+			_, _ = w.Write([]byte(`[{"id":31,"seriesId":7,"seasonNumber":2,"episodeNumber":3,"hasFile":true,"episodeFileId":99}]`))
+		case "/api/v3/episode/31":
+			_, _ = w.Write([]byte(`{"id":31,"seriesId":7,"seasonNumber":2,"episodeNumber":3}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "k", 5*time.Second)
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	calendar, err := c.Calendar(context.Background(), start, start.Add(30*24*time.Hour))
+	if err != nil || len(calendar) != 1 || calendar[0].AirDate != "2026-12-04" || calendarQuery == "" {
+		t.Fatalf("calendar=%v query=%q err=%v", calendar, calendarQuery, err)
+	}
+	episodes, err := c.Episodes(context.Background(), 7)
+	if err != nil || len(episodes) != 1 || episodes[0].EpisodeFileID != 99 || episodesQuery != "7" {
+		t.Fatalf("episodes=%v series=%q err=%v", episodes, episodesQuery, err)
+	}
+	ep, err := c.Episode(context.Background(), 31)
+	if err != nil || ep.SeriesID != 7 || ep.SeasonNumber != 2 {
+		t.Fatalf("episode=%v err=%v", ep, err)
+	}
+}

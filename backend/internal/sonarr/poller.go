@@ -72,7 +72,8 @@ type Poller struct {
 	creds trackercreds.Store
 	// settings supplies the instance-wide defaults a new topic starts with.
 	// Nil-safe: without it topics are created with the built-in defaults.
-	settings settingsReader
+	settings  settingsReader
+	schedules scheduleStore
 
 	// newClient is injectable so tests can point at an httptest server.
 	newClient func(baseURL, apiKey string) *Client
@@ -83,6 +84,15 @@ type Poller struct {
 type settingsReader interface {
 	Get(ctx context.Context) (*repo.InstanceSettings, error)
 }
+
+type scheduleStore interface {
+	Bind(ctx context.Context, topicID, instanceID uuid.UUID, seriesID, season, episode int) error
+	ListByInstance(ctx context.Context, id uuid.UUID) ([]repo.SonarrSchedule, error)
+	ActivateDue(ctx context.Context, instanceID uuid.UUID, now time.Time) error
+	SetState(ctx context.Context, topicID uuid.UUID, state string, next *time.Time) error
+}
+
+func (p *Poller) SetSchedules(store scheduleStore) { p.schedules = store }
 
 // New constructs a Poller.
 func New(log zerolog.Logger, master *crypto.MasterKey, instances instancesStore, admin adminResolver, topicsStore topicsStore, creds trackercreds.Store, settings settingsReader, httpTimeout time.Duration) *Poller {
@@ -142,6 +152,9 @@ func (p *Poller) tick(ctx context.Context, lastPolled map[uuid.UUID]time.Time) {
 			continue // not due yet
 		}
 		p.pollOnce(ctx, inst)
+		if p.schedules != nil && inst.URL != "" && inst.APIKey != "" {
+			p.syncCalendar(ctx, inst)
+		}
 		lastPolled[inst.ID] = now
 	}
 	for id := range lastPolled {
@@ -207,6 +220,7 @@ func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance,
 	// every tick.
 	var maxDate time.Time
 	latestByURL := make(map[string]HistoryRecord, len(records))
+	recordsByURL := make(map[string][]HistoryRecord, len(records))
 	for _, rec := range records {
 		if rec.Date.After(maxDate) {
 			maxDate = rec.Date
@@ -214,6 +228,9 @@ func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance,
 		url := rec.Data.NzbInfoURL
 		if url == "" {
 			continue
+		}
+		if rec.EpisodeID > 0 {
+			recordsByURL[url] = append(recordsByURL[url], rec)
 		}
 		current, exists := latestByURL[url]
 		if !exists || rec.Date.After(current.Date) || (rec.Date.Equal(current.Date) && rec.ID > current.ID) {
@@ -235,6 +252,22 @@ func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance,
 		return cmp.Compare(a.ID, b.ID)
 	})
 	for _, rec := range unique {
+		// A season Grab can fan out into several episodes on one day. Use
+		// the earliest episode from the latest Grab day as the starting
+		// point, without binding an old season after a long history replay.
+		var first *HistoryRecord
+		for _, candidate := range recordsByURL[rec.Data.NzbInfoURL] {
+			if !candidate.Date.UTC().Truncate(24 * time.Hour).Equal(rec.Date.UTC().Truncate(24 * time.Hour)) {
+				continue
+			}
+			if first == nil || candidate.Date.Before(first.Date) || (candidate.Date.Equal(first.Date) && candidate.ID < first.ID) {
+				copy := candidate
+				first = &copy
+			}
+		}
+		if first != nil {
+			rec.EpisodeID = first.EpisodeID
+		}
 		if err := p.processURL(ctx, inst, ownerID, rec); err != nil {
 			return time.Time{}, err
 		}
@@ -266,7 +299,10 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 	existing, err := p.topics.GetByURL(ctx, ownerID, url)
 	switch {
 	case err == nil:
-		return p.handleExisting(ctx, inst, ownerID, existing, rec)
+		if err := p.handleExisting(ctx, inst, ownerID, existing, rec); err != nil {
+			return err
+		}
+		return p.bindSchedule(ctx, inst, existing, rec)
 	case !errors.Is(err, repo.ErrNotFound):
 		p.log.Warn().Err(err).Str("url", url).Msg("topic lookup failed")
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
@@ -274,6 +310,11 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 	}
 
 	follow, replace, interval := p.topicDefaults(ctx, inst)
+	var initialCheckAt *time.Time
+	if p.schedules != nil && rec.EpisodeID > 0 {
+		parked := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+		initialCheckAt = &parked
+	}
 	res, err := topics.BuildAndCreate(ctx, p.topics, topics.CreateInput{
 		UserID:                   ownerID,
 		URL:                      url,
@@ -281,6 +322,7 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 		Category:                 inst.DefaultCategory,
 		DownloadDir:              inst.DefaultDownloadDir,
 		CheckIntervalSec:         interval,
+		InitialCheckAt:           initialCheckAt,
 		Source:                   topicSourceSonarr,
 		Extra:                    sonarrTopicExtra(rec),
 		FollowTrackerTitle:       follow,
@@ -305,13 +347,34 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 	}
 	if !res.Created { // lost a create race; another path already has it
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("duplicate").Inc()
-		return nil
+		winner, err := p.topics.GetByURL(ctx, ownerID, url)
+		if err != nil {
+			return fmt.Errorf("lookup raced topic %q: %w", url, err)
+		}
+		return p.bindSchedule(ctx, inst, winner, rec)
 	}
 	p.log.Info().Str("url", url).Str("tracker", tracker.Name()).
 		Str("instance", inst.Name).Str("topic_id", res.Topic.ID.String()).
 		Msg("auto-created topic from sonarr grab")
 	metrics.SonarrTopicsCreatedTotal.Inc()
 	metrics.SonarrRecordsProcessedTotal.WithLabelValues("created").Inc()
+	return p.bindSchedule(ctx, inst, res.Topic, rec)
+}
+
+func (p *Poller) bindSchedule(ctx context.Context, inst domain.SonarrInstance, topic *domain.Topic, rec HistoryRecord) error {
+	if p.schedules == nil || rec.EpisodeID <= 0 || topic == nil || topic.Extra["source"] != topicSourceSonarr {
+		return nil
+	}
+	ep, err := p.newClient(inst.URL, inst.APIKey).Episode(ctx, rec.EpisodeID)
+	if err != nil {
+		return fmt.Errorf("resolve grabbed episode %d: %w", rec.EpisodeID, err)
+	}
+	if ep.SeriesID <= 0 {
+		return fmt.Errorf("grabbed episode %d has no series id", rec.EpisodeID)
+	}
+	if err := p.schedules.Bind(ctx, topic.ID, inst.ID, ep.SeriesID, ep.SeasonNumber, ep.EpisodeNumber); err != nil {
+		return err
+	}
 	return nil
 }
 

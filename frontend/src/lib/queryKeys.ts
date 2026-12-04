@@ -13,6 +13,7 @@
 export const QK = {
   // Topics watchlist (list endpoint).
   topics: ["topics"] as const,
+  sonarrSchedules: ["sonarr-schedules"] as const,
 
   // Torrent clients (list + per-id detail).
   clients: ["clients"] as const,

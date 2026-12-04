@@ -1335,6 +1335,9 @@ func (s *Scheduler) backoff(t *domain.Topic, failure bool, cause error) time.Tim
 // value is computed from config or topic state funnels through floorDelay; the
 // transient path is exempt only because it returns a positive constant.
 func (s *Scheduler) backoffDelay(t *domain.Topic, failure bool, cause error) time.Duration {
+	if linked, _ := t.Extra["sonarr_linked"].(bool); linked {
+		return 30 * time.Minute
+	}
 	base := time.Duration(t.CheckIntervalSec) * time.Second
 	if !failure {
 		return floorDelay(base)

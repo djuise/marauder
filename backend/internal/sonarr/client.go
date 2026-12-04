@@ -58,10 +58,58 @@ type SystemStatus struct {
 // the exact quality/codec variant Sonarr grabbed.
 type HistoryRecord struct {
 	ID          int         `json:"id"`
+	SeriesID    int         `json:"seriesId"`
+	EpisodeID   int         `json:"episodeId"`
 	Date        time.Time   `json:"date"`
 	EventType   string      `json:"eventType"`
 	SourceTitle string      `json:"sourceTitle"`
 	Data        HistoryData `json:"data"`
+}
+
+// Episode is the subset of Sonarr's calendar and episode resources used by
+// season scheduling. A file ID is required before an import is considered done.
+type Episode struct {
+	ID            int        `json:"id"`
+	SeriesID      int        `json:"seriesId"`
+	SeasonNumber  int        `json:"seasonNumber"`
+	EpisodeNumber int        `json:"episodeNumber"`
+	AirDate       string     `json:"airDate"`
+	AirDateUTC    *time.Time `json:"airDateUtc"`
+	HasFile       bool       `json:"hasFile"`
+	EpisodeFileID int        `json:"episodeFileId"`
+	Monitored     bool       `json:"monitored"`
+}
+
+// Calendar reads Sonarr's schedule for a bounded rolling window. The poller
+// also reads the full episode list for each linked series so old missing
+// episodes and dates outside this window remain visible.
+func (c *Client) Calendar(ctx context.Context, start, end time.Time) ([]Episode, error) {
+	q := url.Values{}
+	q.Set("start", start.UTC().Format(time.RFC3339))
+	q.Set("end", end.UTC().Format(time.RFC3339))
+	var out []Episode
+	if err := c.getJSON(ctx, "/api/v3/calendar", q, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) Episode(ctx context.Context, id int) (*Episode, error) {
+	var out Episode
+	if err := c.getJSON(ctx, fmt.Sprintf("/api/v3/episode/%d", id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) Episodes(ctx context.Context, seriesID int) ([]Episode, error) {
+	q := url.Values{}
+	q.Set("seriesId", fmt.Sprint(seriesID))
+	var out []Episode
+	if err := c.getJSON(ctx, "/api/v3/episode", q, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // HistoryData is the nested data blob. NzbInfoURL is the tracker topic page

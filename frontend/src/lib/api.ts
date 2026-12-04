@@ -534,6 +534,19 @@ export interface TopicExtra {
   [key: string]: unknown;
 }
 
+export type SonarrSchedule = {
+  topic_id: string;
+  instance_id: string;
+  series_id: number;
+  season_number: number;
+  first_episode_number: number;
+  state: "pending" | "checking" | "waiting" | "season_complete";
+  next_episode_at: string | null;
+  last_synced_at: string | null;
+  next_check_at: string;
+  topic_status: "active" | "paused" | "error";
+};
+
 export type Topic = {
   ID: string;
   UserID: string;

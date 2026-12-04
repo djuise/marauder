@@ -125,6 +125,27 @@ func TestAdd_CategoryField(t *testing.T) {
 	}
 }
 
+func TestAdd_CategoryUsesConfiguredSavePathWithoutBase(t *testing.T) {
+	fields := captureAddFields(t, Config{Username: "admin", Password: "secret"},
+		&domain.Payload{MagnetURI: "magnet:?xt=urn:btih:abc"},
+		domain.AddOptions{Category: "sonarr"})
+	if fields["category"] != "sonarr" {
+		t.Fatalf("category = %q, want sonarr", fields["category"])
+	}
+	if _, present := fields["savepath"]; present {
+		t.Fatalf("relative savepath %q overrides qBittorrent category path", fields["savepath"])
+	}
+}
+
+func TestAdd_ExplicitSavePathKeepsCategory(t *testing.T) {
+	fields := captureAddFields(t, Config{Username: "admin", Password: "secret", DownloadDir: "/old/base"},
+		&domain.Payload{MagnetURI: "magnet:?xt=urn:btih:abc"},
+		domain.AddOptions{Category: "sonarr", DownloadDir: "/shared/season"})
+	if fields["category"] != "sonarr" || fields["savepath"] != "/shared/season" {
+		t.Fatalf("category/savepath = %q/%q, want sonarr//shared/season", fields["category"], fields["savepath"])
+	}
+}
+
 // qBittorrent 5.0 renamed torrents/add's "paused" to "stopped". Both are sent
 // so a paused add works on 4.x and 5.x; each version ignores the other name.
 func TestAdd_PausedSendsStoppedToo(t *testing.T) {

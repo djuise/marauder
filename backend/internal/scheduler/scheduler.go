@@ -615,7 +615,9 @@ func (s *Scheduler) runCheck(ctx context.Context, log zerolog.Logger, t *domain.
 			// The new release is fully delivered. Replace the previous version(s)
 			// when the topic opts in: remove the old torrent(s) from their client
 			// (deleting data per the topic's flag) so updates don't accumulate.
-			if anySubmitted && len(priorDeliveries) > 0 {
+			// Without the new payload's infohash we cannot prove that an old
+			// delivery is different from the torrent just added.
+			if anySubmitted && len(deliveredHashes) > 0 && len(priorDeliveries) > 0 {
 				s.replacePrevious(ctx, log, t, priorDeliveries, deliveredHashes)
 			}
 		}
@@ -1259,7 +1261,11 @@ func (s *Scheduler) replacePrevious(ctx context.Context, log zerolog.Logger, t *
 	}
 
 	var removed []string
-	for _, res := range s.remover().Remove(ctx, t.UserID, byClient, t.ReplaceDeleteData) {
+	deleteData := t.ReplaceDeleteData
+	if source, _ := t.Extra["source"].(string); source == "sonarr" {
+		deleteData = false
+	}
+	for _, res := range s.remover().Remove(ctx, t.UserID, byClient, deleteData) {
 		// The metric counts torrents (not calls) uniformly across every result
 		// label, matching its Help text.
 		n := float64(len(res.Hashes))
@@ -1285,7 +1291,7 @@ func (s *Scheduler) replacePrevious(ctx context.Context, log zerolog.Logger, t *
 	}
 	log.Info().
 		Int("removed", len(removed)).
-		Bool("delete_data", t.ReplaceDeleteData).
+		Bool("delete_data", deleteData).
 		Msg("replaced previous version")
 }
 

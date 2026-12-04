@@ -67,7 +67,7 @@ describe("SonarrInstanceCard", () => {
     expect(body.api_key).toBe(""); // stored key preserved
   });
 
-  it("shows the replace overrides, with null as the global default", () => {
+  it("shows automatic replacement and retained files", () => {
     wrap(
       <SonarrInstanceCard
         instance={{ ...inst, default_replace_delete_data: null }}
@@ -77,9 +77,7 @@ describe("SonarrInstanceCard", () => {
     );
 
     expect(screen.getByText("Replace previous version by default").nextElementSibling).toHaveTextContent("On");
-    expect(screen.getByText("Delete the old files by default").nextElementSibling).toHaveTextContent(
-      "Use global default",
-    );
+    expect(screen.getByText("Keep old downloaded files").nextElementSibling).toHaveTextContent("On");
   });
 
   it("deletes after the inline confirm", async () => {

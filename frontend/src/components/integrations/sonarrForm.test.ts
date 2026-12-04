@@ -53,11 +53,10 @@ describe("sonarrForm helpers", () => {
 });
 
 describe("replace default overrides", () => {
-  it.each([null, true, false])("preserves replace=%s independently of delete-data", (replace) => {
+  it.each([null, true, false])("preserves replace=%s while forcing file retention", (replace) => {
     for (const deleteData of [null, true, false]) {
       const source = { ...instance, default_replace_on_update: replace, default_replace_delete_data: deleteData };
-      const expected = { default_replace_on_update: replace, default_replace_delete_data: deleteData };
-      expect(fromInstance(source)).toMatchObject(expected);
+      const expected = { default_replace_on_update: replace, default_replace_delete_data: false };
       expect(toBody(fromInstance(source))).toMatchObject(expected);
       expect(instanceToBody(source)).toMatchObject(expected);
     }

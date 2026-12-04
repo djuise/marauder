@@ -47,8 +47,9 @@ The poll is deliberately conservative:
 - **Idempotent** — deduped by topic URL (a season-pack grab that fans out into
   N episode-history rows still creates exactly one topic), with a
   unique-constraint backstop.
-- **Fail-open** — if Sonarr is unreachable the poll logs a warning and retries
-  next tick; the cursor never advances past unprocessed grabs.
+- **Retry on failure** — if Sonarr is unreachable or a supported grab cannot be
+  read, created, or updated, the cursor stays put. The next poll replays that
+  history window; already-created topics are found by URL rather than duplicated.
 
 ## Multiple instances
 
@@ -79,18 +80,20 @@ Each instance has these fields:
 | **Poll interval** | How often to check this Sonarr's grab history (minimum 60s). |
 | **Allowed trackers** | Optional allow-list of tracker plugins to auto-import. Leave all unchecked to allow every supported tracker. |
 | **Default client / category / download dir** | Applied to every topic this instance auto-creates. Point these at the **same** qBittorrent + category this Sonarr imports from (e.g. `tv-sonarr`) so Sonarr keeps importing Marauder's future downloads. |
-| **Replace previous version by default** | `default_replace_on_update`: **Use global default** (`null`), **On**, or **Off** for newly created topics. |
-| **Delete the old files by default** | `default_replace_delete_data`: independently inherits the global default (`null`) or overrides it with **On** / **Off**. Disabled in the form when the effective replace setting is known to be off; stays selectable if the global default cannot be read. Both values are shown on the instance card. |
+| **Replace previous version by default** | `default_replace_on_update`: **Automatic** (`null`, on for Sonarr-created topics), **On**, or **Off** for newly created topics. |
+| **Delete the old files by default** | Retained in the configuration API for compatibility, but ignored for Sonarr-created topics: their old files are always kept. |
 
-The two replace defaults apply only at topic creation: each instance override
-wins over **Settings → Topic defaults**, with built-in replace **off** / delete
-data **on** if settings cannot be read. Existing topics retain their policy,
-even with **Realign existing topics to these defaults** enabled; that option
-only realigns the client, category, and directory. Enabling or disabling an
-instance preserves its overrides.
+Sonarr-created topics replace old torrent registrations by default without
+deleting files. An instance can turn replacement off. Existing Sonarr-created
+topics are moved to this safe policy by the database migration. A scheduler
+guard keeps their files even if an older or manually changed topic row still
+has `replace_delete_data=true`. **Realign existing topics to these defaults**
+controls only the client, category, and directory.
 
-For growing season packs that reuse the same folder, set replace **On** and
-delete files **Off**, so the new torrent can reuse the downloaded episodes.
+For growing season packs, keep the client category and save path consistent so
+the new torrent can recheck and reuse the downloaded episodes. If a qBittorrent
+base folder is not configured, Marauder sends the category without a relative
+`savepath` and lets qBittorrent use that category's configured save path.
 See [Replace previous version on update](replace-on-update.md#defaults-for-new-topics).
 
 Each instance lives as its own row in the database (encrypted API key) and is

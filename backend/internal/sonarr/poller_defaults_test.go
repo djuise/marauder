@@ -61,15 +61,9 @@ func TestPoller_Create_ReplaceDefaultsPrecedence(t *testing.T) {
 					if len(store.created) != 1 {
 						t.Fatalf("created = %d, want 1", len(store.created))
 					}
-					wantReplace, wantDelete := global.replace, global.deleteData
-					if global.absent || global.fail {
-						wantReplace, wantDelete = false, true
-					}
+					wantReplace, wantDelete := true, false
 					if replace.value != nil {
 						wantReplace = *replace.value
-					}
-					if deleteData.value != nil {
-						wantDelete = *deleteData.value
 					}
 					got := store.created[0]
 					if got.ReplaceOnUpdate != wantReplace || got.ReplaceDeleteData != wantDelete {

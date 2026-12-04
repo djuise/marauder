@@ -7,8 +7,8 @@ torrent to your client and leaves the old one in place. Over time that stacks
 duplicate copies of large releases and fills the disk.
 
 The per-topic **Replace previous version on update** option fixes that: when the
-topic is updated, Marauder removes the previously delivered torrent from its
-download client before/after adding the new one, instead of accumulating copies.
+topic is updated, Marauder first adds the new torrent and only then removes the
+previously delivered torrent from its download client.
 
 ## Enabling it
 
@@ -28,20 +28,19 @@ with those values, which can still be changed for that topic. API clients that
 omit `replace_on_update` or `replace_delete_data` inherit the corresponding
 global default; an explicit `true` or `false` takes precedence.
 
-Each **Integrations → Sonarr** instance can override either default with **On**
-or **Off**, or select **Use global default** (`null` in the API). Each field
-inherits independently: the instance override wins, then the global default,
-then the built-in value if settings cannot be read. The built-in policy is
-replace **off**, delete data **on**, preserving the behaviour of an unconfigured
-installation.
+Sonarr-created topics use replace **on** and delete data **off**, independently
+of the global defaults. A Sonarr instance can turn replacement off for new
+topics. The old `default_replace_delete_data` API field remains accepted for
+compatibility, but cannot enable file deletion for Sonarr-created topics.
 
-These values are copied onto a topic only when it is created. Changing global
-or Sonarr defaults never changes existing topics, including when Sonarr
-realigns an existing topic's client, category, or download directory.
+The migration also moves existing Sonarr-created topics to replace **on** and
+delete data **off**. Changing defaults later does not change existing topics.
+The scheduler retains Sonarr topic files even if a legacy topic row still has
+delete data set to **on**.
 
-For growing **Sonarr season packs** that reuse a folder, choose replace **on**
-and delete data **off**. Marauder removes the old torrent entry while retaining
-the files for the new torrent to recheck and reuse.
+For growing **Sonarr season packs** that reuse a folder, Marauder removes the
+old torrent entry while retaining the files for the new torrent to recheck and
+reuse. Keep the save path and relative file names consistent between versions.
 
 When an API create omits delete-data, **Download only new files** or a custom /
 kept folder name forces the inherited delete-data value off. An explicit
@@ -54,11 +53,12 @@ nothing, and the form hides the replace option for it. An explicit
 
 ## Behaviour
 
-- **Built-in behaviour is unchanged.** Without configured defaults, new topics
-  keep every version. Existing topics keep their stored policy on upgrade.
+- **Manually created topics.** Without configured defaults, new topics keep
+  every version. Their existing policies are unchanged on upgrade.
 - **Delete-data default.** The built-in default deletes the old files when
-  replacing. Global or Sonarr defaults can change it for new topics; each topic
-  can also keep its files by unticking the sub-option.
+  replacing a manually created topic. Global defaults can change it for new
+  manually created topics; each topic can keep its files by unticking the
+  sub-option. Sonarr-created topics always retain files on replacement.
 - **Single-release topics only.** The option is a no-op for per-episode trackers
   (e.g. LostFilm): there, each new infohash is an *additional* episode, not a
   replacement, so Marauder never removes prior episodes.

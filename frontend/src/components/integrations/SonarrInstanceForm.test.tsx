@@ -140,51 +140,18 @@ describe("Sonarr replace defaults", () => {
     mockApi.updateSonarrInstance.mockResolvedValue({});
   });
 
-  it("shows global values and saves independent overrides or inheritance", async () => {
+  it("saves the replacement choice while keeping old files", async () => {
     wrap(<SonarrInstanceForm initial={editableInstance} clients={[]} trackers={[]} onDone={() => {}} onCancel={() => {}} />);
     const replace = screen.getByRole("combobox", { name: /replace previous version by default/i });
-    const deleteData = screen.getByRole("combobox", { name: /delete the old files by default/i });
     expect(replace).toHaveValue("inherit");
-    expect(deleteData).toHaveValue("inherit");
-    expect(await screen.findByRole("option", { name: "Use global default (currently: On)" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Use global default (currently: Off)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Automatic (on for Sonarr)" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /delete the old files by default/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/old downloaded files are always kept/i)).toBeInTheDocument();
     await userEvent.selectOptions(replace, "true");
-    await userEvent.selectOptions(deleteData, "false");
     await userEvent.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => expect(mockApi.updateSonarrInstance).toHaveBeenCalledWith("i1", expect.objectContaining({ default_replace_on_update: true, default_replace_delete_data: false })));
     await userEvent.selectOptions(replace, "inherit");
-    await userEvent.selectOptions(deleteData, "inherit");
     await userEvent.click(screen.getByRole("button", { name: /^save$/i }));
-    await waitFor(() => expect(mockApi.updateSonarrInstance).toHaveBeenLastCalledWith("i1", expect.objectContaining({ default_replace_on_update: null, default_replace_delete_data: null })));
-  });
-
-  it.each([false, true])("gates delete-data on the effective replace value (global=%s)", async (globalReplace) => {
-    mockApi.getSettings.mockResolvedValue({ default_follow_tracker_title: false, default_replace_on_update: globalReplace, default_replace_delete_data: true });
-    wrap(<SonarrInstanceForm initial={null} clients={[]} trackers={[]} onDone={() => {}} onCancel={() => {}} />);
-    const replace = screen.getByRole("combobox", { name: /replace previous version by default/i });
-    const deleteData = screen.getByRole("combobox", { name: /delete the old files by default/i });
-    await waitFor(() => expect((deleteData as HTMLSelectElement).disabled).toBe(!globalReplace));
-    await userEvent.selectOptions(replace, "true");
-    expect(deleteData).not.toBeDisabled();
-    await userEvent.selectOptions(replace, "false");
-    expect(deleteData).toBeDisabled();
-    await userEvent.selectOptions(replace, "inherit");
-    expect((deleteData as HTMLSelectElement).disabled).toBe(!globalReplace);
-  });
-
-  it("does not claim to know the global value while settings are unavailable", () => {
-    mockApi.getSettings.mockReturnValue(new Promise(() => {}));
-    wrap(<SonarrInstanceForm initial={null} clients={[]} trackers={[]} onDone={() => {}} onCancel={() => {}} />);
-    expect(screen.getAllByRole("option", { name: "Use global default" })).toHaveLength(2);
-    expect(screen.queryByRole("option", { name: /currently/ })).not.toBeInTheDocument();
-  });
-
-  it("keeps delete-data selectable when the global default cannot be read", async () => {
-    mockApi.getSettings.mockRejectedValue(new Error("settings down"));
-    wrap(<SonarrInstanceForm initial={null} clients={[]} trackers={[]} onDone={() => {}} onCancel={() => {}} />);
-    const deleteData = screen.getByRole("combobox", { name: /delete the old files by default/i });
-    await waitFor(() => expect(mockApi.getSettings).toHaveBeenCalled());
-    expect(deleteData).toHaveValue("inherit");
-    expect(deleteData).not.toBeDisabled();
+    await waitFor(() => expect(mockApi.updateSonarrInstance).toHaveBeenLastCalledWith("i1", expect.objectContaining({ default_replace_on_update: null, default_replace_delete_data: false })));
   });
 });

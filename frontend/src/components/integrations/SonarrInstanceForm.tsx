@@ -176,9 +176,7 @@ export function SonarrInstanceForm({ initial, clients, trackers, onDone, onCance
         </Field>
         <SonarrReplaceDefaultsFields
           replace={form.default_replace_on_update}
-          deleteData={form.default_replace_delete_data}
           onReplaceChange={(v) => update("default_replace_on_update", v)}
-          onDeleteDataChange={(v) => update("default_replace_delete_data", v)}
         />
       </div>
 

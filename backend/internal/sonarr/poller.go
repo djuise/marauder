@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -183,7 +184,12 @@ func (p *Poller) pollOnce(ctx context.Context, inst domain.SonarrInstance) {
 		return // do NOT advance cursor — retry next due tick
 	}
 
-	maxDate := p.processRecords(ctx, inst, ownerID, records)
+	maxDate, err := p.processRecords(ctx, inst, ownerID, records)
+	if err != nil {
+		p.log.Warn().Err(err).Str("instance", inst.Name).Msg("process sonarr history failed; cursor unchanged for retry")
+		metrics.SonarrPollsTotal.WithLabelValues("error").Inc()
+		return
+	}
 	if maxDate.After(*inst.LastSeenAt) {
 		if err := p.instances.UpdateCursor(ctx, inst.ID, maxDate); err != nil {
 			p.log.Warn().Err(err).Str("instance", inst.Name).Msg("advance sonarr cursor failed")
@@ -194,7 +200,7 @@ func (p *Poller) pollOnce(ctx context.Context, inst domain.SonarrInstance) {
 
 // processRecords dedupes the batch by topic URL and processes each unique URL
 // in chronological order. Returns the newest record Date seen (the cursor).
-func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, records []HistoryRecord) time.Time {
+func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, records []HistoryRecord) (time.Time, error) {
 	// maxDate advances over EVERY record — including ones skipped below (empty
 	// URL, duplicate, or unmatched/disallowed tracker) — so the cursor moves
 	// past records we deliberately don't act on instead of re-fetching them on
@@ -229,23 +235,25 @@ func (p *Poller) processRecords(ctx context.Context, inst domain.SonarrInstance,
 		return cmp.Compare(a.ID, b.ID)
 	})
 	for _, rec := range unique {
-		p.processURL(ctx, inst, ownerID, rec)
+		if err := p.processURL(ctx, inst, ownerID, rec); err != nil {
+			return time.Time{}, err
+		}
 	}
-	return maxDate
+	return maxDate, nil
 }
 
 // processURL handles a single topic URL: match → allowed-filter → dedup →
 // create or (optionally) update.
-func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, rec HistoryRecord) {
+func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, rec HistoryRecord) error {
 	url := rec.Data.NzbInfoURL
 	tracker := registry.FindTrackerForURL(url)
 	if tracker == nil {
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("no_tracker").Inc()
-		return
+		return nil
 	}
 	if len(inst.AllowedTrackers) > 0 && !slices.Contains(inst.AllowedTrackers, tracker.Name()) {
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("disallowed").Inc()
-		return
+		return nil
 	}
 
 	// Canonicalize onto the tracker's default domain before the dedup
@@ -258,12 +266,11 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 	existing, err := p.topics.GetByURL(ctx, ownerID, url)
 	switch {
 	case err == nil:
-		p.handleExisting(ctx, inst, ownerID, existing, rec)
-		return
+		return p.handleExisting(ctx, inst, ownerID, existing, rec)
 	case !errors.Is(err, repo.ErrNotFound):
 		p.log.Warn().Err(err).Str("url", url).Msg("topic lookup failed")
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
-		return
+		return fmt.Errorf("lookup topic %q: %w", url, err)
 	}
 
 	follow, replace, interval := p.topicDefaults(ctx, inst)
@@ -294,24 +301,26 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 	if err != nil {
 		p.log.Warn().Err(err).Str("url", url).Msg("auto-create topic failed")
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
-		return
+		return fmt.Errorf("create topic %q: %w", url, err)
 	}
 	if !res.Created { // lost a create race; another path already has it
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("duplicate").Inc()
-		return
+		return nil
 	}
 	p.log.Info().Str("url", url).Str("tracker", tracker.Name()).
 		Str("instance", inst.Name).Str("topic_id", res.Topic.ID.String()).
 		Msg("auto-created topic from sonarr grab")
 	metrics.SonarrTopicsCreatedTotal.Inc()
 	metrics.SonarrRecordsProcessedTotal.WithLabelValues("created").Inc()
+	return nil
 }
 
-// topicDefaults applies each instance override over the global default.
-// A failed settings read falls open to the built-ins for inherited fields.
+// topicDefaults keeps files from earlier Sonarr releases by default. An
+// instance may opt out of replacement, but automatic data deletion is never
+// inherited from the global or per-instance defaults for Sonarr topics.
 // The check interval has no per-instance override: the global default applies.
 func (p *Poller) topicDefaults(ctx context.Context, inst domain.SonarrInstance) (follow bool, replace topics.ReplaceDefaults, interval int) {
-	replace = topics.BuiltinReplaceDefaults
+	replace = topics.ReplaceDefaults{ReplaceOnUpdate: true, ReplaceDeleteData: false}
 	interval = topics.DefaultCheckIntervalSec
 	if p.settings != nil {
 		s, err := p.settings.Get(ctx)
@@ -319,13 +328,10 @@ func (p *Poller) topicDefaults(ctx context.Context, inst domain.SonarrInstance) 
 			p.log.Warn().Err(err).Msg("settings read failed; using built-in topic defaults")
 		} else {
 			follow = s.DefaultFollowTrackerTitle
-			replace.ReplaceOnUpdate = s.DefaultReplaceOnUpdate
-			replace.ReplaceDeleteData = s.DefaultReplaceDeleteData
 			interval = topics.ResolveCheckInterval(0, s.DefaultCheckIntervalSec)
 		}
 	}
 	replace.ReplaceOnUpdate = topics.Resolve(inst.DefaultReplaceOnUpdate, replace.ReplaceOnUpdate)
-	replace.ReplaceDeleteData = topics.Resolve(inst.DefaultReplaceDeleteData, replace.ReplaceDeleteData)
 	return follow, replace, interval
 }
 
@@ -343,7 +349,7 @@ func sonarrTopicExtra(rec HistoryRecord) map[string]any {
 // handleExisting refreshes Sonarr's variant identity only for Sonarr-owned
 // topics and optionally realigns any existing topic's client, category, and
 // download dir with the instance defaults.
-func (p *Poller) handleExisting(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, existing *domain.Topic, rec HistoryRecord) {
+func (p *Poller) handleExisting(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, existing *domain.Topic, rec HistoryRecord) error {
 	mergedExtra := existing.Extra
 	var variantChanged bool
 	if source, ok := existing.Extra["source"].(string); ok && source == topicSourceSonarr {
@@ -352,7 +358,7 @@ func (p *Poller) handleExisting(ctx context.Context, inst domain.SonarrInstance,
 	realign := inst.UpdateExisting && needsRealign(existing, inst)
 	if !variantChanged && !realign {
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("duplicate").Inc()
-		return
+		return nil
 	}
 
 	clientID := existing.ClientID
@@ -378,12 +384,13 @@ func (p *Poller) handleExisting(ctx context.Context, inst domain.SonarrInstance,
 		}, nil, mergedExtra); err != nil {
 		p.log.Warn().Err(err).Str("url", existing.URL).Msg("update existing topic from sonarr grab failed")
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
-		return
+		return fmt.Errorf("update topic %q: %w", existing.URL, err)
 	}
 	p.log.Info().Str("url", existing.URL).Str("instance", inst.Name).
 		Bool("variant_metadata_updated", variantChanged).Bool("defaults_realigned", realign).
 		Msg("updated existing topic from sonarr grab")
 	metrics.SonarrRecordsProcessedTotal.WithLabelValues("updated").Inc()
+	return nil
 }
 
 func mergeSonarrTopicExtra(existing map[string]any, rec HistoryRecord) (map[string]any, bool) {

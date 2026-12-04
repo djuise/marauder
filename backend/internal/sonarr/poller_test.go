@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,9 +107,12 @@ func (f fakeAdmin) GetInitialAdmin(context.Context) (*domain.User, error) {
 }
 
 type fakeTopics struct {
-	byURL   map[string]*domain.Topic
-	created []*domain.Topic
-	updated []*domain.Topic
+	byURL         map[string]*domain.Topic
+	created       []*domain.Topic
+	updated       []*domain.Topic
+	getErrForURL  string
+	createErrOnce error
+	updateErrOnce error
 	// names records the display-name argument of each Update call (nil = the
 	// caller is not renaming).
 	names []*string
@@ -122,6 +126,11 @@ type fakeTopics struct {
 }
 
 func (f *fakeTopics) Create(_ context.Context, t *domain.Topic) (*domain.Topic, error) {
+	if f.createErrOnce != nil {
+		err := f.createErrOnce
+		f.createErrOnce = nil
+		return nil, err
+	}
 	t.ID = uuid.New()
 	f.created = append(f.created, t)
 	if f.byURL == nil {
@@ -131,6 +140,9 @@ func (f *fakeTopics) Create(_ context.Context, t *domain.Topic) (*domain.Topic, 
 	return t, nil
 }
 func (f *fakeTopics) GetByURL(_ context.Context, _ uuid.UUID, url string) (*domain.Topic, error) {
+	if url == f.getErrForURL {
+		return nil, errors.New("database unavailable")
+	}
 	if t, ok := f.byURL[url]; ok {
 		return t, nil
 	}
@@ -140,6 +152,11 @@ func (f *fakeTopics) Update(_ context.Context, id, _ uuid.UUID, displayName *str
 	clientID, notifierID *uuid.UUID, downloadDir, category string,
 	checkIntervalSec *int, flags repo.TopicFlags, folder *repo.FolderNamePolicy, extra map[string]any,
 ) (*domain.Topic, error) {
+	if f.updateErrOnce != nil {
+		err := f.updateErrOnce
+		f.updateErrOnce = nil
+		return nil, err
+	}
 	name := ""
 	if displayName != nil {
 		name = *displayName
@@ -160,6 +177,13 @@ func (f *fakeTopics) Update(_ context.Context, id, _ uuid.UUID, displayName *str
 		Extra:                     extra,
 	}
 	f.updated = append(f.updated, updated)
+	for url, current := range f.byURL {
+		if current.ID == id {
+			updated.URL = url
+			f.byURL[url] = updated
+			break
+		}
+	}
 	f.names = append(f.names, displayName)
 	f.follows = append(f.follows, flags.FollowTrackerTitle)
 	f.intervals = append(f.intervals, checkIntervalSec)
@@ -201,6 +225,97 @@ func newTestPoller(s instancesStore, a adminResolver, ts topicsStore) *Poller {
 	// does anyway. nil settings: no instance default, so a created topic
 	// starts with follow-the-tracker-title off.
 	return New(zerolog.Nop(), nil, s, a, ts, nil, nil, 5*time.Second)
+}
+
+func TestPoller_RetriesFailedGrabWithoutDuplicatingEarlierTopic(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	firstURL := fakeURL
+	secondURL := "https://faketracker.test/forum/viewtopic.php?t=10"
+	srv := historyServer([]HistoryRecord{
+		{ID: 1, Date: now, Data: HistoryData{NzbInfoURL: firstURL}},
+		{ID: 2, Date: now.Add(time.Second), Data: HistoryData{NzbInfoURL: secondURL}},
+	})
+	defer srv.Close()
+	owner := uuid.New()
+	past := now.Add(-time.Hour)
+	inst := baseInstance(srv.URL, owner)
+	inst.LastSeenAt = &past
+	instances := &fakeInstances{}
+	topics := &fakeTopics{}
+	p := newTestPoller(instances, fakeAdmin{}, topics)
+	// The first record succeeds. Fail the second record's lookup so the next
+	// poll must replay the first record as an idempotent duplicate.
+	topics.byURL = map[string]*domain.Topic{}
+	topics.getErrForURL = secondURL
+	p.pollOnce(context.Background(), inst)
+	if instances.cursors != nil {
+		t.Fatal("cursor advanced past a failed Grab")
+	}
+	if len(topics.created) != 1 {
+		t.Fatalf("created = %d, want first topic only", len(topics.created))
+	}
+	topics.getErrForURL = ""
+	p.pollOnce(context.Background(), inst)
+	if len(topics.created) != 2 {
+		t.Fatalf("created = %d, want exactly two distinct topics after retry", len(topics.created))
+	}
+	if got := instances.cursors[inst.ID]; got == nil || !got.Equal(now.Add(time.Second)) {
+		t.Fatalf("cursor = %v, want final Grab date", got)
+	}
+	inst.LastSeenAt = instances.cursors[inst.ID]
+	p.pollOnce(context.Background(), inst)
+	if len(topics.created) != 2 {
+		t.Fatalf("repeated poll created duplicate topics: %d", len(topics.created))
+	}
+}
+
+func TestPoller_RetriesFailedExistingTopicUpdate(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv := historyServer([]HistoryRecord{{
+		ID: 1, Date: now, Data: HistoryData{NzbInfoURL: fakeURL, TorrentInfoHash: "new-hash"},
+	}})
+	defer srv.Close()
+	owner := uuid.New()
+	past := now.Add(-time.Hour)
+	inst := baseInstance(srv.URL, owner)
+	inst.LastSeenAt = &past
+	instances := &fakeInstances{}
+	topics := &fakeTopics{
+		byURL: map[string]*domain.Topic{fakeURL: {
+			ID: uuid.New(), URL: fakeURL, Extra: map[string]any{"source": "sonarr", domain.TopicExtraSonarrInfoHash: "old-hash"},
+		}},
+		updateErrOnce: errors.New("database unavailable"),
+	}
+	p := newTestPoller(instances, fakeAdmin{}, topics)
+	p.pollOnce(context.Background(), inst)
+	if instances.cursors != nil || len(topics.updated) != 0 {
+		t.Fatal("failed update advanced cursor or changed topic")
+	}
+	p.pollOnce(context.Background(), inst)
+	if len(topics.updated) != 1 || instances.cursors[inst.ID] == nil {
+		t.Fatalf("retry did not update topic and cursor: updates=%d cursor=%v", len(topics.updated), instances.cursors[inst.ID])
+	}
+}
+
+func TestPoller_RetriesFailedTopicCreation(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	srv := historyServer([]HistoryRecord{{ID: 1, Date: now, Data: HistoryData{NzbInfoURL: fakeURL}}})
+	defer srv.Close()
+	owner := uuid.New()
+	past := now.Add(-time.Hour)
+	inst := baseInstance(srv.URL, owner)
+	inst.LastSeenAt = &past
+	instances := &fakeInstances{}
+	topics := &fakeTopics{createErrOnce: errors.New("insert failed")}
+	p := newTestPoller(instances, fakeAdmin{}, topics)
+	p.pollOnce(context.Background(), inst)
+	if instances.cursors != nil || len(topics.created) != 0 {
+		t.Fatal("failed creation advanced cursor or created a topic")
+	}
+	p.pollOnce(context.Background(), inst)
+	if len(topics.created) != 1 || instances.cursors[inst.ID] == nil {
+		t.Fatalf("retry did not create topic and advance cursor: created=%d cursor=%v", len(topics.created), instances.cursors[inst.ID])
+	}
 }
 
 // --- single-instance behaviour (via pollOnce) ----------------------------

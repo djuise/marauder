@@ -130,14 +130,18 @@ func (p *plugin) Add(ctx context.Context, rawConfig []byte, payload *domain.Payl
 	default:
 		return errors.New("empty payload (no magnet and no torrent file)")
 	}
-	if dir := registry.EffectiveDownloadDir(cfg.DownloadDir, opts.DownloadDir, opts.Category); dir != "" {
-		_ = mw.WriteField("savepath", dir)
+	// A category without a configured base folder is a qBittorrent label,
+	// not a relative save path. Let qBittorrent use that category's configured
+	// save path so later versions land beside files from earlier versions.
+	if cfg.DownloadDir != "" || opts.DownloadDir != "" {
+		if dir := registry.EffectiveDownloadDir(cfg.DownloadDir, opts.DownloadDir, opts.Category); dir != "" {
+			_ = mw.WriteField("savepath", dir)
+		}
 	}
 	// Also set the native qBittorrent category (issue #75). The category is
-	// already folded into the save path above, but tools like Sonarr discover
-	// completed torrents by qBittorrent category, not by folder — so the label
-	// must be set explicitly too. Derive it from the same SanitizeCategory used
-	// for the save path so the label and the folder segment can never diverge.
+	// folded into the save path when a base folder is configured, but tools
+	// like Sonarr discover completed torrents by qBittorrent category, not by
+	// folder. Derive the label from the same SanitizeCategory used for paths.
 	if category := registry.SanitizeCategory(opts.Category); category != "" {
 		_ = mw.WriteField("category", category)
 	}

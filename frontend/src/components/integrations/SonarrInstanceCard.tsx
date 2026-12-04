@@ -121,9 +121,9 @@ export function SonarrInstanceCard({ instance, clients, trackers }: Props) {
           <dt>{t("settings.sonarr.defaultCategory")}</dt>
           <dd className="text-foreground">{instance.default_category || "—"}</dd>
           <dt>{t("settings.sonarr.defaultReplaceOnUpdate")}</dt>
-          <dd className="text-foreground">{overrideText(instance.default_replace_on_update)}</dd>
-          <dt>{t("settings.sonarr.defaultReplaceDeleteData")}</dt>
-          <dd className="text-foreground">{overrideText(instance.default_replace_delete_data)}</dd>
+          <dd className="text-foreground">{instance.default_replace_on_update === null ? t("settings.sonarr.automaticReplace") : overrideText(instance.default_replace_on_update)}</dd>
+          <dt>{t("settings.sonarr.keepOldFilesLabel")}</dt>
+          <dd className="text-foreground">{t("common.on")}</dd>
           <dt>{t("settings.sonarr.lastSeen")}</dt>
           <dd className="text-foreground">
             {instance.last_seen_at ? new Date(instance.last_seen_at).toLocaleString() : "—"}

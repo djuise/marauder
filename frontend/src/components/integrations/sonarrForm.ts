@@ -62,7 +62,7 @@ export function toBody(f: SonarrForm): SonarrInstanceBody {
     default_category: f.default_category.trim(),
     default_download_dir: f.default_download_dir.trim(),
     default_replace_on_update: f.default_replace_on_update,
-    default_replace_delete_data: f.default_replace_delete_data,
+    default_replace_delete_data: false,
     update_existing: f.update_existing,
   };
 }
@@ -84,7 +84,7 @@ export function instanceToBody(c: SonarrInstance): SonarrInstanceBody {
     default_category: c.default_category,
     default_download_dir: c.default_download_dir,
     default_replace_on_update: c.default_replace_on_update,
-    default_replace_delete_data: c.default_replace_delete_data,
+    default_replace_delete_data: false,
     update_existing: c.update_existing,
   };
 }

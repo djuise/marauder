@@ -37,6 +37,7 @@ function wrap() {
 // and replace_delete_data kept its default of true (the 422 rule only
 // applies when all three are on).
 const STORED: TopicFormValues = {
+	sonarrLink: { instanceId: "", seriesId: "", seasonNumber: "" },
   url: "https://toloka.to/t33571",
   displayName: "TEST-205 topic",
   quality: "",

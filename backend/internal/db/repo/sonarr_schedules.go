@@ -25,6 +25,7 @@ type SonarrSchedule struct {
 	LastSyncedAt       *time.Time `json:"last_synced_at"`
 	NextCheckAt        time.Time  `json:"next_check_at"`
 	TopicStatus        string     `json:"topic_status"`
+	LastWarning        string     `json:"last_warning"`
 }
 
 type SonarrSchedules struct{ pool *pgxpool.Pool }
@@ -70,17 +71,36 @@ WHERE id IN (SELECT topic_id FROM bound)`, topicID, instanceID, seriesID, season
 	return nil
 }
 
+// BindManual permits an explicit move to any season, including an older one.
+func (r *SonarrSchedules) BindManual(ctx context.Context, topicID, instanceID uuid.UUID, seriesID, season int) error {
+	_, err := r.pool.Exec(ctx, `WITH previous AS MATERIALIZED (
+ SELECT instance_id, series_id, season_number FROM sonarr_topic_schedules WHERE topic_id=$1
+), bound AS (
+ INSERT INTO sonarr_topic_schedules (topic_id, instance_id, series_id, season_number, first_episode_number)
+ VALUES ($1,$2,$3,$4,0)
+ ON CONFLICT (topic_id) DO UPDATE SET
+  instance_id=$2, series_id=$3, season_number=$4, first_episode_number=0,
+  state=CASE WHEN sonarr_topic_schedules.instance_id=$2 AND sonarr_topic_schedules.series_id=$3 AND sonarr_topic_schedules.season_number=$4 THEN sonarr_topic_schedules.state ELSE 'pending' END,
+  next_episode_at=CASE WHEN sonarr_topic_schedules.instance_id=$2 AND sonarr_topic_schedules.series_id=$3 AND sonarr_topic_schedules.season_number=$4 THEN sonarr_topic_schedules.next_episode_at ELSE NULL END,
+  last_warning='', updated_at=now() RETURNING topic_id
+) UPDATE topics SET extra=jsonb_set(extra, '{sonarr_linked}', 'true'::jsonb, true),
+ next_check_at=CASE WHEN NOT EXISTS (SELECT 1 FROM previous WHERE instance_id=$2 AND series_id=$3 AND season_number=$4)
+ THEN '2100-01-01'::timestamptz ELSE next_check_at END
+ WHERE id IN (SELECT topic_id FROM bound)`, topicID, instanceID, seriesID, season)
+	return err
+}
+
 func scanSonarrSchedule(rows pgx.Rows) (SonarrSchedule, error) {
 	var s SonarrSchedule
 	err := rows.Scan(&s.TopicID, &s.InstanceID, &s.SeriesID, &s.SeasonNumber,
 		&s.FirstEpisodeNumber, &s.State, &s.NextEpisodeAt, &s.LastSyncedAt,
-		&s.NextCheckAt, &s.TopicStatus)
+		&s.NextCheckAt, &s.TopicStatus, &s.LastWarning)
 	return s, err
 }
 
 const sonarrScheduleSelect = `s.topic_id, s.instance_id, s.series_id, s.season_number,
  s.first_episode_number, s.state, s.next_episode_at, s.last_synced_at,
- t.next_check_at, t.status`
+ t.next_check_at, t.status, s.last_warning`
 
 func (r *SonarrSchedules) ListByInstance(ctx context.Context, id uuid.UUID) ([]SonarrSchedule, error) {
 	return r.list(ctx, `SELECT `+sonarrScheduleSelect+` FROM sonarr_topic_schedules s JOIN topics t ON t.id=s.topic_id WHERE s.instance_id=$1`, id)
@@ -126,6 +146,45 @@ UPDATE topics SET next_check_at=now() WHERE id IN (SELECT topic_id FROM activate
 
 func (r *SonarrSchedules) ListByUser(ctx context.Context, id uuid.UUID) ([]SonarrSchedule, error) {
 	return r.list(ctx, `SELECT `+sonarrScheduleSelect+` FROM sonarr_topic_schedules s JOIN topics t ON t.id=s.topic_id WHERE t.user_id=$1`, id)
+}
+
+func (r *SonarrSchedules) GetByTopic(ctx context.Context, id uuid.UUID) (*SonarrSchedule, error) {
+	rows, err := r.list(ctx, `SELECT `+sonarrScheduleSelect+` FROM sonarr_topic_schedules s JOIN topics t ON t.id=s.topic_id WHERE s.topic_id=$1`, id)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+// Unbind restores a normal topic's scheduler cadence without touching its
+// deliveries. The topic ownership check is part of the write.
+func (r *SonarrSchedules) Unbind(ctx context.Context, topicID, userID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `WITH removed AS (
+ DELETE FROM sonarr_topic_schedules WHERE topic_id=$1 AND EXISTS
+ (SELECT 1 FROM topics WHERE id=$1 AND user_id=$2) RETURNING topic_id
+) UPDATE topics SET extra=extra-'sonarr_linked', next_check_at=now()
+WHERE id IN (SELECT topic_id FROM removed)`, topicID, userID)
+	return err
+}
+
+func (r *SonarrSchedules) SetWarning(ctx context.Context, topicID uuid.UUID, warning string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE sonarr_topic_schedules SET last_warning=$2 WHERE topic_id=$1`, topicID, warning)
+	return err
+}
+
+// ClaimImport prevents duplicate commands while Sonarr handles an earlier
+// asynchronous request. A later attempt is allowed if confirmation is still
+// absent after the retry interval.
+func (r *SonarrSchedules) ClaimImport(ctx context.Context, topicID uuid.UUID, hash, path string, retry time.Duration) (bool, error) {
+	ct, err := r.pool.Exec(ctx, `INSERT INTO sonarr_import_attempts (topic_id, infohash, path)
+ VALUES ($1,$2,$3) ON CONFLICT (topic_id,infohash,path) DO UPDATE SET attempted_at=now()
+ WHERE sonarr_import_attempts.attempted_at <= now()-($4 * interval '1 second')`, topicID, hash, path, int(retry.Seconds()))
+	return ct.RowsAffected() > 0, err
+}
+
+func (r *SonarrSchedules) ReleaseImport(ctx context.Context, topicID uuid.UUID, hash, path string) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM sonarr_import_attempts WHERE topic_id=$1 AND infohash=$2 AND path=$3`, topicID, hash, path)
+	return err
 }
 
 func (r *SonarrSchedules) list(ctx context.Context, q string, id uuid.UUID) ([]SonarrSchedule, error) {

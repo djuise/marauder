@@ -72,8 +72,11 @@ type Poller struct {
 	creds trackercreds.Store
 	// settings supplies the instance-wide defaults a new topic starts with.
 	// Nil-safe: without it topics are created with the built-in defaults.
-	settings        settingsReader
-	schedules       scheduleStore
+	settings  settingsReader
+	schedules scheduleStore
+	importer  interface {
+		Try(context.Context, domain.SonarrInstance, repo.SonarrSchedule, []Episode) error
+	}
 	backfillAttempt map[uuid.UUID]time.Time
 
 	// newClient is injectable so tests can point at an httptest server.
@@ -95,6 +98,11 @@ type scheduleStore interface {
 }
 
 func (p *Poller) SetSchedules(store scheduleStore) { p.schedules = store }
+func (p *Poller) SetImporter(importer interface {
+	Try(context.Context, domain.SonarrInstance, repo.SonarrSchedule, []Episode) error
+}) {
+	p.importer = importer
+}
 
 // New constructs a Poller.
 func New(log zerolog.Logger, master *crypto.MasterKey, instances instancesStore, admin adminResolver, topicsStore topicsStore, creds trackercreds.Store, settings settingsReader, httpTimeout time.Duration) *Poller {
@@ -417,6 +425,10 @@ func sonarrTopicExtra(rec HistoryRecord) map[string]any {
 // topics and optionally realigns any existing topic's client, category, and
 // download dir with the instance defaults.
 func (p *Poller) handleExisting(ctx context.Context, inst domain.SonarrInstance, ownerID uuid.UUID, existing *domain.Topic, rec HistoryRecord) error {
+	if existing.Extra["sonarr_linked"] == true && existing.Extra["source"] != topicSourceSonarr {
+		metrics.SonarrRecordsProcessedTotal.WithLabelValues("duplicate").Inc()
+		return nil
+	}
 	mergedExtra := existing.Extra
 	var variantChanged bool
 	if source, ok := existing.Extra["source"].(string); ok && source == topicSourceSonarr {

@@ -49,10 +49,11 @@ func (p *plugin) Files(ctx context.Context, rawConfig []byte, hash string) ([]do
 		return nil, fmt.Errorf("qbit files status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var raw []struct {
-		Index    *int   `json:"index"`
-		Name     string `json:"name"`
-		Size     int64  `json:"size"`
-		Priority int    `json:"priority"`
+		Index    *int    `json:"index"`
+		Name     string  `json:"name"`
+		Size     int64   `json:"size"`
+		Priority int     `json:"priority"`
+		Progress float64 `json:"progress"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode files: %w", err)
@@ -64,7 +65,7 @@ func (p *plugin) Files(ctx context.Context, rawConfig []byte, hash string) ([]do
 		if f.Index != nil {
 			idx = *f.Index
 		}
-		out = append(out, domain.ClientFile{Index: idx, Path: f.Name, Size: f.Size, Wanted: f.Priority != 0})
+		out = append(out, domain.ClientFile{Index: idx, Path: f.Name, Size: f.Size, Wanted: f.Priority != 0, Progress: f.Progress})
 	}
 	return out, nil
 }

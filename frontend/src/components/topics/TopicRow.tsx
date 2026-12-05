@@ -166,8 +166,9 @@ export function SonarrScheduleStatus({ schedule }: { schedule: SonarrSchedule })
     ? "—" : new Date(schedule.next_check_at).toLocaleString();
   return (
     <div className="mt-1 text-xs text-muted-foreground">
-      {t(`topics.sonarrSchedule.${state}`)} · {t("topics.sonarrSchedule.nextEpisode")}: {nextEpisode}
-      {" · "}{t("topics.sonarrSchedule.nextCheck")}: {nextCheck}
+      <div>{t(`topics.sonarrSchedule.${state}`)} · {t("topics.sonarrSchedule.nextEpisode")}: {nextEpisode}
+        {" · "}{t("topics.sonarrSchedule.nextCheck")}: {nextCheck}</div>
+      {schedule.last_warning && <div role="alert" className="mt-1 text-amber-700 dark:text-amber-400">{schedule.last_warning}</div>}
     </div>
   );
 }

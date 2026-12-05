@@ -102,3 +102,63 @@ func TestIntegration_SonarrScheduleControlsOnlyLinkedTopic(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestIntegration_ManualSonarrBindingAndImportClaim(t *testing.T) {
+	pool := integrationPool(t)
+	ctx := context.Background()
+	userID := seedUser(t, pool)
+	topic := seedTopic(t, pool, userID, domain.TopicStatusActive, nil)
+	var instanceID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO sonarr_instances (name, enabled, url, owner_user_id)
+ VALUES ($1,true,'http://sonarr.invalid',$2) RETURNING id`, "manual-"+uuid.NewString(), userID).Scan(&instanceID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM sonarr_instances WHERE id=$1`, instanceID) })
+	schedules := NewSonarrSchedules(pool)
+	if err := schedules.BindManual(ctx, topic.ID, instanceID, 7, 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := schedules.GetByTopic(ctx, topic.ID)
+	if err != nil || got == nil || got.SeriesID != 7 || got.SeasonNumber != 2 {
+		t.Fatalf("manual binding: %+v, %v", got, err)
+	}
+	if err := schedules.SetWarning(ctx, topic.ID, "test warning"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = schedules.GetByTopic(ctx, topic.ID)
+	if err != nil || got.LastWarning != "test warning" {
+		t.Fatalf("warning: %+v, %v", got, err)
+	}
+	claimed, err := schedules.ClaimImport(ctx, topic.ID, "hash", "/file.mkv", 30*time.Minute)
+	if err != nil || !claimed {
+		t.Fatalf("first claim=%v, %v", claimed, err)
+	}
+	claimed, err = schedules.ClaimImport(ctx, topic.ID, "hash", "/file.mkv", 30*time.Minute)
+	if err != nil || claimed {
+		t.Fatalf("duplicate claim=%v, %v", claimed, err)
+	}
+	if err := schedules.ReleaseImport(ctx, topic.ID, "hash", "/file.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = schedules.ClaimImport(ctx, topic.ID, "hash", "/file.mkv", 30*time.Minute)
+	if err != nil || !claimed {
+		t.Fatalf("retry claim=%v, %v", claimed, err)
+	}
+	if err := schedules.SetState(ctx, topic.ID, "waiting", ptrTime(time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := schedules.BindManual(ctx, topic.ID, instanceID, 7, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err = schedules.GetByTopic(ctx, topic.ID)
+	if err != nil || got.SeasonNumber != 1 || got.State != "pending" || got.NextEpisodeAt != nil {
+		t.Fatalf("rebind: %+v, %v", got, err)
+	}
+	if err := schedules.Unbind(ctx, topic.ID, userID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = schedules.GetByTopic(ctx, topic.ID)
+	if err != nil || got != nil {
+		t.Fatalf("unbind: %+v, %v", got, err)
+	}
+}

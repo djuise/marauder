@@ -535,6 +535,7 @@ export interface TopicExtra {
 }
 
 export type SonarrSchedule = {
+	last_warning?: string;
   topic_id: string;
   instance_id: string;
   series_id: number;

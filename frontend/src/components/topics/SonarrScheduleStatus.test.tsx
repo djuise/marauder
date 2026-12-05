@@ -29,4 +29,9 @@ describe("SonarrScheduleStatus", () => {
     render(<SonarrScheduleStatus schedule={{ ...base, state: "season_complete", next_episode_at: null }} />);
     expect(screen.getByText(/Season complete/)).toBeInTheDocument();
   });
+
+  it("shows a paused import warning", () => {
+    render(<SonarrScheduleStatus schedule={{ ...base, last_warning: "Could not match files" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not match files");
+  });
 });

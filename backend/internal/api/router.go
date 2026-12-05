@@ -137,7 +137,8 @@ func NewRouter(d Deps) http.Handler {
 		Timeout:   10 * time.Second,
 		BaseURL:   d.Cfg.PublicBaseURL,
 	}
-	sonarrSchedulesH := &handlers.SonarrSchedules{Store: d.SonarrSchedules, BaseURL: d.Cfg.PublicBaseURL}
+	sonarrSchedulesH := &handlers.SonarrSchedules{Store: d.SonarrSchedules, Instances: d.SonarrInstances, Topics: d.Topics, Clients: d.Clients, Master: d.Master, BaseURL: d.Cfg.PublicBaseURL}
+	topicsH.SonarrLinks = sonarrSchedulesH
 	trackersH := &handlers.Trackers{BaseURL: d.Cfg.PublicBaseURL, Creds: d.Creds, Master: d.Master}
 	trackerDomainsH := &handlers.TrackerDomains{
 		Store:   d.TrackerSettings,
@@ -189,9 +190,13 @@ func NewRouter(d Deps) http.Handler {
 
 			r.Get("/topics", topicsH.List)
 			r.Get("/topics/sonarr-schedules", sonarrSchedulesH.List)
+			r.Get("/topics/sonarr-instances", sonarrSchedulesH.InstancesList)
+			r.Get("/topics/sonarr-instances/{instanceID}/series", sonarrSchedulesH.Series)
 			r.Post("/topics", topicsH.Create)
 			r.Get("/topics/{id}", topicsH.Get)
 			r.Put("/topics/{id}", topicsH.Update)
+			r.Put("/topics/{id}/sonarr-schedule", sonarrSchedulesH.Bind)
+			r.Delete("/topics/{id}/sonarr-schedule", sonarrSchedulesH.Unbind)
 			r.Delete("/topics/{id}", topicsH.Delete)
 			r.Get("/topics/{id}/status", topicsH.Status)
 			r.Get("/topics/{id}/events", topicEventsH.List)

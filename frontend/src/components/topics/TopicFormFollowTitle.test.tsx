@@ -33,6 +33,7 @@ function wrap() {
 }
 
 const INITIAL: TopicFormValues = {
+	sonarrLink: { instanceId: "", seriesId: "", seasonNumber: "" },
   url: "https://tracker.example/viewtopic.php?t=1",
   displayName: "Original Name",
   quality: "",

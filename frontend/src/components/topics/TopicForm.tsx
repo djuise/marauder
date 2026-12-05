@@ -18,6 +18,7 @@ import { UpdatePolicyFields } from "./UpdatePolicyFields";
 import { FolderNameFields, type FolderNameMode, type FolderNameValue } from "./FolderNameFields";
 import { TitleSyncToggle } from "./TitleSyncToggle";
 import { useUnsupportedClient } from "./useUnsupportedClient";
+import { SonarrLinkFields, type SonarrLinkValue } from "./SonarrLinkFields";
 
 // Shape of GET /trackers/match. Drives which optional sections the form
 // renders (quality, season/episode filter, credentials hint). Title-follow
@@ -71,6 +72,7 @@ function hearsReleases(n: NotifierSubscription): boolean {
 // The mutable fields the user edits. Grouped into one object so the form
 // stays under the 8-useState component limit.
 export interface TopicFormValues {
+	sonarrLink: SonarrLinkValue;
   url: string;
   displayName: string;
   quality: string;
@@ -146,6 +148,7 @@ export function TopicForm({
   // URL is editable only when adding; the edit form pins it to the topic's
   // current URL. We track free-text URL separately for the add flow.
   const [addUrl, setAddUrl] = useState(initial.url);
+	const [sonarrLink, setSonarrLink] = useState(initial.sonarrLink);
 
   const effectiveUrl = isEdit ? url : addUrl;
 
@@ -385,8 +388,8 @@ export function TopicForm({
       // Hidden for per-episode trackers and notify-only topics. A new
       // notify-only topic must not store a seeded default nobody saw; an
       // edited one keeps the stored value the user saw before switching.
-      replaceOnUpdate: !episodic && !(delivery.notifyOnly && !isEdit) && delivery.replaceOnUpdate,
-      replaceDeleteData: delivery.replaceDeleteData && !delivery.onlyNewFiles && !folderNameSet,
+      replaceOnUpdate: !!sonarrLink.instanceId || (!episodic && !(delivery.notifyOnly && !isEdit) && delivery.replaceOnUpdate),
+      replaceDeleteData: !sonarrLink.instanceId && delivery.replaceDeleteData && !delivery.onlyNewFiles && !folderNameSet,
       notifyOnly: delivery.notifyOnly,
       notifyOnlyAnnounceCurrent: delivery.notifyOnlyAnnounceCurrent,
       // Hidden for per-episode trackers; do not save state the user cannot see.
@@ -399,6 +402,7 @@ export function TopicForm({
       folderName: delivery.folderName,
       // A feed tracker has no title to follow (the toggle is hidden for one).
       followTrackerTitle: titleFollowSupported && followTrackerTitle,
+	  sonarrLink,
     });
   };
 
@@ -633,6 +637,7 @@ export function TopicForm({
               episodic={episodic}
               unsupportedClient={unsupportedClient}
               folderNameSet={folderNameSet}
+              sonarrLinked={!!sonarrLink.instanceId}
             />
           )}
           {!episodic && (
@@ -644,6 +649,11 @@ export function TopicForm({
           )}
         </>
       )}
+
+      <SonarrLinkFields value={sonarrLink} onChange={(v) => {
+        setSonarrLink(v);
+        if (v.instanceId) setDelivery((d) => ({ ...d, replaceOnUpdate: true, replaceDeleteData: false }));
+      }} />
 
       <NotifierSelect
         value={delivery.notifierId}

@@ -127,6 +127,39 @@ topics' checks. Ordinary topics keep their configured check interval and
 backoff. The Topics page shows a linked topic's state, next episode date, and
 next check time.
 
+### Manual season links and selective downloads
+
+The Add and Edit topic forms can link a topic to an enabled Sonarr instance
+owned by the current user, a series in its library, and a season. The link
+uses the same durable calendar schedule as a Sonarr Grab. A new linked topic
+is parked until its schedule is saved, so the first torrent cannot be
+submitted before its Sonarr identity is known. A later Grab for the same URL
+reuses the topic without overwriting the manual link or client settings.
+Existing topics can be linked in place.
+
+Linked topics require qBittorrent and safe replacement: the old torrent
+registration is removed only after a successful new add, without deleting
+downloaded data. With **Download only new files** enabled, Marauder reads
+Sonarr's imported episodes, matches them to torrent filenames, adds the
+torrent stopped, skips files whose episodes are all imported, then starts
+the wanted files. It recognises S01E01, 1x01, season folders with E01, and
+explicit multi-episode or range names. Unknown or contradictory files keep
+the torrent stopped and show a warning on the topic. Ordinary topics retain
+their existing update policy.
+
+For a completed file whose release title does not match the linked series,
+Marauder asks Sonarr's manual import API to evaluate it with explicit series
+and episode IDs. It queues the import only after qBittorrent reports that
+exact wanted file complete, Sonarr's decision has no rejection other than
+the title mismatch, and the linked series' quality profile allows the file.
+Copy mode keeps the download and delegates hardlink creation to Sonarr's
+media management setting. Import attempts are deduplicated in the database
+and retried after 30 minutes if Sonarr has not confirmed the episode file.
+A multi-episode file overlapping an already imported episode remains for
+manual review to avoid replacing library data. Sonarr must be able to see
+the qBittorrent download through its configured category and remote path
+mapping; otherwise Marauder shows a warning.
+
 For Sonarr topics created before the calendar migration, Marauder searches Grab
 history from their creation dates and links matching URLs to their instance,
 series, and season. A completed history scan with no match is retried after

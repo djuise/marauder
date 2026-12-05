@@ -185,6 +185,7 @@ export function TopicsPage() {
             onCreated={() => {
               setShowAdd(false);
               qc.invalidateQueries({ queryKey: QK.topics });
+			  qc.invalidateQueries({ queryKey: QK.sonarrSchedules });
             }}
           />
         )}
@@ -192,10 +193,12 @@ export function TopicsPage() {
           <EditTopicCard
             key={editing.ID}
             topic={editing}
+            schedule={scheduleByTopic.get(editing.ID)}
             onClose={() => setEditing(null)}
             onSaved={() => {
               setEditing(null);
               qc.invalidateQueries({ queryKey: QK.topics });
+			  qc.invalidateQueries({ queryKey: QK.sonarrSchedules });
             }}
           />
         )}

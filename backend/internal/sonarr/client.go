@@ -4,6 +4,7 @@
 package sonarr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,6 +79,124 @@ type Episode struct {
 	HasFile       bool       `json:"hasFile"`
 	EpisodeFileID int        `json:"episodeFileId"`
 	Monitored     bool       `json:"monitored"`
+}
+
+// Series is a library entry, not a lookup result: manual links can only
+// target series that Sonarr already manages.
+type Series struct {
+	ID               int    `json:"id"`
+	Title            string `json:"title"`
+	QualityProfileID int    `json:"qualityProfileId"`
+	Seasons          []struct {
+		SeasonNumber int `json:"seasonNumber"`
+	} `json:"seasons"`
+}
+
+type ManualImportCandidate struct {
+	Path         string          `json:"path"`
+	RelativePath string          `json:"relativePath"`
+	FolderName   string          `json:"folderName"`
+	DownloadID   string          `json:"downloadId"`
+	Quality      json.RawMessage `json:"quality"`
+	Languages    json.RawMessage `json:"languages"`
+	ReleaseGroup string          `json:"releaseGroup"`
+	IndexerFlags int             `json:"indexerFlags"`
+	ReleaseType  json.RawMessage `json:"releaseType"`
+	Rejections   []struct {
+		Reason string `json:"reason"`
+	} `json:"rejections"`
+}
+
+func (c *Client) ManualImportCandidates(ctx context.Context, downloadID string, seriesID int) ([]ManualImportCandidate, error) {
+	q := url.Values{"downloadId": {downloadID}, "seriesId": {fmt.Sprint(seriesID)}, "filterExistingFiles": {"true"}}
+	var out []ManualImportCandidate
+	if err := c.getJSON(ctx, "/api/v3/manualimport", q, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+type ManualImportChoice struct {
+	ManualImportCandidate
+	SeriesID     int   `json:"seriesId"`
+	SeasonNumber int   `json:"seasonNumber"`
+	EpisodeIDs   []int `json:"episodeIds"`
+}
+
+func (c *Client) ReprocessImport(ctx context.Context, choice ManualImportChoice) (ManualImportCandidate, error) {
+	var out []ManualImportCandidate
+	if err := c.postJSON(ctx, "/api/v3/manualimport", []ManualImportChoice{choice}, &out); err != nil {
+		return ManualImportCandidate{}, err
+	}
+	if len(out) != 1 {
+		return ManualImportCandidate{}, fmt.Errorf("sonarr: manual import reprocess returned %d files", len(out))
+	}
+	return out[0], nil
+}
+
+func (c *Client) QueueManualImport(ctx context.Context, choice ManualImportChoice) error {
+	var out struct {
+		ID int `json:"id"`
+	}
+	request := map[string]any{"name": "ManualImport", "importMode": "copy", "files": []ManualImportChoice{choice}}
+	if err := c.postJSON(ctx, "/api/v3/command", request, &out); err != nil {
+		return err
+	}
+	if out.ID <= 0 {
+		return fmt.Errorf("sonarr: manual import command was not accepted")
+	}
+	return nil
+}
+
+// QualityAllowed checks the linked series' Sonarr quality profile. Sonarr's
+// reprocess rejections are still authoritative for custom formats and other
+// import decisions; this is an additional fail-closed guard.
+func (c *Client) QualityAllowed(ctx context.Context, profileID int, quality json.RawMessage) (bool, error) {
+	var q struct {
+		Quality struct {
+			ID int `json:"id"`
+		} `json:"quality"`
+	}
+	if err := json.Unmarshal(quality, &q); err != nil || q.Quality.ID <= 0 {
+		return false, fmt.Errorf("sonarr: unknown file quality")
+	}
+	var profile struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("/api/v3/qualityprofile/%d", profileID), nil, &profile); err != nil {
+		return false, err
+	}
+	var check func([]json.RawMessage) bool
+	check = func(items []json.RawMessage) bool {
+		for _, raw := range items {
+			var item struct {
+				Allowed bool `json:"allowed"`
+				Quality struct {
+					ID int `json:"id"`
+				} `json:"quality"`
+				Items []json.RawMessage `json:"items"`
+			}
+			if json.Unmarshal(raw, &item) != nil {
+				continue
+			}
+			if item.Quality.ID == q.Quality.ID && item.Allowed {
+				return true
+			}
+			if item.Allowed && check(item.Items) {
+				return true
+			}
+		}
+		return false
+	}
+	return check(profile.Items), nil
+}
+
+func (c *Client) Series(ctx context.Context) ([]Series, error) {
+	var out []Series
+	if err := c.getJSON(ctx, "/api/v3/series", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Calendar reads Sonarr's schedule for a bounded rolling window. The poller
@@ -197,4 +316,27 @@ func (c *Client) getJSON(ctx context.Context, path string, q url.Values, out any
 		return fmt.Errorf("sonarr: decode %s: %w", path, err)
 	}
 	return nil
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, data, out any) error {
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Api-Key", c.apiKey)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("sonarr: POST %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("sonarr: POST %s: status %d", path, resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }

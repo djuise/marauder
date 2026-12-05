@@ -13,8 +13,100 @@ import (
 	"github.com/artyomsv/marauder/backend/internal/events"
 	"github.com/artyomsv/marauder/backend/internal/infohash"
 	"github.com/artyomsv/marauder/backend/internal/plugins/registry"
+	"github.com/artyomsv/marauder/backend/internal/sonarr"
 	"github.com/artyomsv/marauder/backend/internal/torrentmeta/torrentmetatest"
+	"github.com/google/uuid"
 )
+
+type fakeSonarrEpisodes struct {
+	episodes []sonarr.Episode
+	err      error
+}
+
+func (f *fakeSonarrEpisodes) EpisodesForTopic(context.Context, uuid.UUID) (int, []sonarr.Episode, error) {
+	return 1, f.episodes, f.err
+}
+
+func TestRunCheck_SonarrOnlyMissingEpisodesAcrossUpdates(t *testing.T) {
+	version := func(last int) []domain.TorrentFile {
+		files := make([]domain.TorrentFile, 0, last)
+		for n := 1; n <= last; n++ {
+			files = append(files, domain.TorrentFile{Path: fmt.Sprintf("Show.S01E%02d.mkv", n), Size: int64(n * 100)})
+		}
+		return files
+	}
+	first, second := version(6), version(7)
+	f, sel := selectingFixture(t, seqTracker(first, second))
+	f.topic.LastHash = ""
+	f.topic.OnlyNewFiles = true
+	f.topic.ReplaceOnUpdate = true
+	f.topic.ReplaceDeleteData = false
+	f.topic.Extra["sonarr_linked"] = true
+	lookup := &fakeSonarrEpisodes{}
+	for n := 1; n <= 7; n++ {
+		lookup.episodes = append(lookup.episodes, sonarr.Episode{ID: n, SeasonNumber: 1, EpisodeNumber: n, HasFile: n <= 5, EpisodeFileID: func() int {
+			if n <= 5 {
+				return n + 100
+			}
+			return 0
+		}()})
+	}
+	f.s.SetSonarrEpisodes(lookup)
+	sel.filesSeq = [][]domain.ClientFile{rootedClient(first), rootedClient(second)}
+	f.s.runCheck(context.Background(), f.s.log, f.topic)
+	if !sel.lastOpts.Paused || !reflect.DeepEqual(sel.skipped, []int{0, 1, 2, 3, 4}) || sel.startCalls != 1 {
+		t.Fatalf("first: paused=%v skip=%v starts=%d", sel.lastOpts.Paused, sel.skipped, sel.startCalls)
+	}
+	// Sonarr confirms episode 6 before the torrent expands to 1–7.
+	lookup.episodes[5].HasFile = true
+	lookup.episodes[5].EpisodeFileID = 106
+	f.topic.LastHash = "v2-hash"
+	f.s.runCheck(context.Background(), f.s.log, f.topic)
+	if !sel.lastOpts.Paused || !reflect.DeepEqual(sel.skipped, []int{0, 1, 2, 3, 4, 5}) || sel.startCalls != 2 {
+		t.Fatalf("second: paused=%v skip=%v starts=%d", sel.lastOpts.Paused, sel.skipped, sel.startCalls)
+	}
+}
+
+func TestRunCheck_SonarrUnknownFileOrAPIErrorStaysPaused(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		file      string
+		lookupErr error
+	}{
+		{"unknown file", "mystery.mkv", nil},
+		{"Sonarr unavailable", "Show.S01E06.mkv", errors.New("unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []domain.TorrentFile{{Path: tc.file, Size: 100}}
+			f, sel := selectingFixture(t, torrentTracker(torrentmetatest.Torrent("Show S01", files)))
+			f.topic.OnlyNewFiles = true
+			f.topic.Extra["sonarr_linked"] = true
+			f.s.SetSonarrEpisodes(&fakeSonarrEpisodes{episodes: []sonarr.Episode{{ID: 6, SeasonNumber: 1, EpisodeNumber: 6}}, err: tc.lookupErr})
+			f.s.runCheck(context.Background(), f.s.log, f.topic)
+			if !sel.lastOpts.Paused || sel.skipCalls != 0 || sel.startCalls != 0 {
+				t.Fatalf("paused=%v skip=%d start=%d", sel.lastOpts.Paused, sel.skipCalls, sel.startCalls)
+			}
+			if body := submittedBody(t, f); !strings.Contains(body, "could not safely match") {
+				t.Fatalf("warning=%q", body)
+			}
+		})
+	}
+}
+
+func TestRunCheck_SonarrOnlyNewRejectsClientWithoutFileSelection(t *testing.T) {
+	f := newFixture(t, torrentTracker(torrentmetatest.Torrent("Show S01", []domain.TorrentFile{{Path: "Show.S01E06.mkv", Size: 100}})))
+	f.topic.OnlyNewFiles = true
+	f.topic.Extra["sonarr_linked"] = true
+	client := &fakeClientPlugin{name: "fakeclient"}
+	f.s.lookupClient = func(string) registry.Client { return client }
+	f.s.runCheck(context.Background(), f.s.log, f.topic)
+	if client.addCalls != 0 {
+		t.Fatalf("unsafe client received torrent: %d adds", client.addCalls)
+	}
+	if rec := f.lastRecord(t); rec.errMsg == "" {
+		t.Fatal("expected retryable client error")
+	}
+}
 
 var (
 	v1Files = []domain.TorrentFile{{Path: "E01.mkv", Size: 100}}

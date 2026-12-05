@@ -17,6 +17,7 @@ interface AddTopicCardProps {
 }
 
 const EMPTY: TopicFormValues = {
+	sonarrLink: { instanceId: "", seriesId: "", seasonNumber: "" },
   url: "",
   displayName: "",
   quality: "",
@@ -92,8 +93,13 @@ export function AddTopicCard({ onClose, onCreated }: AddTopicCardProps) {
   });
 
   const create = useMutation({
-    mutationFn: (v: TopicFormValues) =>
-      api.post<Topic>("/topics", {
+    mutationFn: async (v: TopicFormValues) => {
+      const topic = await api.post<Topic>("/topics", {
+		sonarr_link: v.sonarrLink.instanceId ? {
+			instance_id: v.sonarrLink.instanceId,
+			series_id: Number(v.sonarrLink.seriesId),
+			season_number: Number(v.sonarrLink.seasonNumber),
+		} : undefined,
         url: v.url,
         display_name: v.displayName || undefined,
         quality: v.quality || undefined,
@@ -113,7 +119,9 @@ export function AddTopicCard({ onClose, onCreated }: AddTopicCardProps) {
         folder_name_mode: v.folderNameMode,
         folder_name: v.folderNameMode === "custom" ? v.folderName : undefined,
         follow_tracker_title: v.followTrackerTitle,
-      }),
+      });
+      return topic;
+    },
     onSuccess: () => onCreated(),
     onError: (err) => setError(err instanceof Error ? err.message : "Failed"),
   });

@@ -101,7 +101,8 @@ type Topics struct {
 	Settings settingsStore
 	// Log reports a settings read failure during create. The zero value
 	// discards, so tests need not set it.
-	Log zerolog.Logger
+	Log         zerolog.Logger
+	SonarrLinks *SonarrSchedules
 
 	// resetInFlight gates POST /topics/{id}/reset to one running reset per
 	// topic (topicID -> struct{}). Deliberately keyed by topic, not by user:
@@ -117,13 +118,14 @@ type Topics struct {
 }
 
 type createTopicReq struct {
-	URL              string     `json:"url"`
-	DisplayName      string     `json:"display_name"`
-	ClientID         *uuid.UUID `json:"client_id"`
-	NotifierID       *uuid.UUID `json:"notifier_id"`
-	DownloadDir      string     `json:"download_dir"`
-	Category         string     `json:"category"`
-	CheckIntervalSec int        `json:"check_interval_sec"`
+	SonarrLink       *linkRequest `json:"sonarr_link,omitempty"`
+	URL              string       `json:"url"`
+	DisplayName      string       `json:"display_name"`
+	ClientID         *uuid.UUID   `json:"client_id"`
+	NotifierID       *uuid.UUID   `json:"notifier_id"`
+	DownloadDir      string       `json:"download_dir"`
+	Category         string       `json:"category"`
+	CheckIntervalSec int          `json:"check_interval_sec"`
 	// Omitted replace flags inherit the instance-wide defaults. A non-nil
 	// false is an explicit choice. Defaulted delete-data also keeps files
 	// when only-new-files or a folder name is selected.
@@ -188,6 +190,17 @@ func (h *Topics) Create(w http.ResponseWriter, r *http.Request) {
 		problem.Write(w, r, h.BaseURL, problem.ErrBadRequest("url is required"))
 		return
 	}
+	var initialCheckAt *time.Time
+	if req.SonarrLink != nil {
+		if h.SonarrLinks == nil || req.SonarrLink.InstanceID == uuid.Nil || req.SonarrLink.SeriesID <= 0 || req.SonarrLink.SeasonNumber < 0 || (req.ReplaceOnUpdate != nil && !*req.ReplaceOnUpdate) || (req.ReplaceDeleteData != nil && *req.ReplaceDeleteData) || req.NotifyOnly {
+			problem.Write(w, r, h.BaseURL, problem.ErrUnprocessable("invalid or unsafe Sonarr topic link"))
+			return
+		}
+		safeReplace, keepData := true, false
+		req.ReplaceOnUpdate, req.ReplaceDeleteData = &safeReplace, &keepData
+		park := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+		initialCheckAt = &park
+	}
 
 	// Ownership of the referenced client/notifier is validated here (the
 	// handler holds those lookups); the tracker-match → parse → metadata →
@@ -200,6 +213,7 @@ func (h *Topics) Create(w http.ResponseWriter, r *http.Request) {
 
 	defaults := h.topicDefaults(r.Context())
 	res, err := topics.BuildAndCreate(r.Context(), h.Topics, topics.CreateInput{
+		InitialCheckAt:   initialCheckAt,
 		UserID:           uid,
 		URL:              req.URL,
 		DisplayName:      req.DisplayName,
@@ -245,6 +259,13 @@ func (h *Topics) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created := res.Topic
+	if req.SonarrLink != nil {
+		if perr := h.SonarrLinks.BindTopic(r.Context(), uid, created, *req.SonarrLink); perr != nil {
+			_ = h.Topics.Delete(r.Context(), created.ID, uid)
+			problem.Write(w, r, h.BaseURL, perr)
+			return
+		}
+	}
 	if h.Emit != nil {
 		h.Emit(r.Context(), events.Event{
 			UserID:     created.UserID,
@@ -447,6 +468,18 @@ func (h *Topics) Update(w http.ResponseWriter, r *http.Request) {
 	if err := topics.ValidUpdatePolicy(replaceOnUpdate, replaceDeleteData, onlyNewFiles, folderMode); err != nil {
 		problem.Write(w, r, h.BaseURL, problem.ErrUnprocessable(err.Error()))
 		return
+	}
+	if existing.Extra["sonarr_linked"] == true {
+		if !replaceOnUpdate || replaceDeleteData || notifyOnly {
+			problem.Write(w, r, h.BaseURL, problem.ErrUnprocessable("Sonarr topics require replacement without deleting data"))
+			return
+		}
+		if h.SonarrLinks != nil {
+			if perr := h.SonarrLinks.ValidateClient(r.Context(), uid, req.ClientID); perr != nil {
+				problem.Write(w, r, h.BaseURL, perr)
+				return
+			}
+		}
 	}
 
 	updated, uerr := h.Topics.Update(r.Context(), id, uid, req.DisplayName, req.ClientID, req.NotifierID, req.DownloadDir, req.Category, checkIntervalSec, repo.TopicFlags{

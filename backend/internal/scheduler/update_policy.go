@@ -12,6 +12,7 @@ import (
 	"github.com/artyomsv/marauder/backend/internal/infohash"
 	"github.com/artyomsv/marauder/backend/internal/metrics"
 	"github.com/artyomsv/marauder/backend/internal/plugins/registry"
+	"github.com/artyomsv/marauder/backend/internal/sonarr"
 	"github.com/artyomsv/marauder/backend/internal/torrentmeta"
 )
 
@@ -44,6 +45,7 @@ const (
 	selPausedUnreadable = "paused_unreadable"
 	selUnsupported      = "unsupported"
 	selFailed           = "failed"
+	selPausedSonarr     = "paused_sonarr"
 )
 
 // deliveryPlan says how one payload is handed to the client.
@@ -125,6 +127,9 @@ func (s *Scheduler) planDelivery(ctx context.Context, log zerolog.Logger, t *dom
 	}
 	// Per-episode trackers deliver one new episode per torrent already, and a
 	// first delivery (or the first after a reset) has nothing to compare with.
+	if t.OnlyNewFiles && t.Extra["sonarr_linked"] == true {
+		return s.planSonarrDelivery(ctx, log, t, clientPlugin, payload, plan)
+	}
 	if episodic || t.LastHash == "" || (!t.AddPausedOnUpdate && !t.OnlyNewFiles) {
 		return plan
 	}
@@ -181,6 +186,40 @@ func (s *Scheduler) planDelivery(ctx context.Context, log zerolog.Logger, t *dom
 		files:    plan.files,
 		skip:     torrentmeta.SkipSet(baseline, plan.files),
 	}
+	return plan
+}
+
+func (s *Scheduler) planSonarrDelivery(ctx context.Context, log zerolog.Logger, t *domain.Topic, clientPlugin registry.Client, payload *domain.Payload, plan deliveryPlan) deliveryPlan {
+	defer func() {
+		if reporter, ok := s.sonarrEpisodes.(interface {
+			Warning(context.Context, uuid.UUID, string)
+		}); ok {
+			reporter.Warning(ctx, t.ID, plan.fallbackNote)
+		}
+	}()
+	plan.paused = true
+	plan.fallbackResult = selPausedSonarr
+	plan.fallbackNote = "Added paused: could not safely match torrent files to Sonarr episodes. Check the files in your client."
+	selector, ok := clientPlugin.(registry.WithFileSelection)
+	if !ok || s.sonarrEpisodes == nil || payload.MagnetURI != "" || len(plan.files) == 0 {
+		return plan
+	}
+	season, episodes, err := s.sonarrEpisodes.EpisodesForTopic(ctx, t.ID)
+	if err != nil {
+		log.Warn().Err(err).Msg("sonarr episode lookup failed; torrent remains paused")
+		return plan
+	}
+	skip, matched := sonarr.SkipImportedFiles(plan.files, season, episodes)
+	if !matched {
+		return plan
+	}
+	hash, err := infohash.FromTorrent(payload.TorrentFile)
+	if err != nil {
+		return plan
+	}
+	plan.selection = &fileSelection{selector: selector, hash: hash, files: plan.files, skip: skip}
+	plan.fallbackResult = ""
+	plan.fallbackNote = ""
 	return plan
 }
 
@@ -249,6 +288,13 @@ func (s *Scheduler) finishUpdatePolicy(ctx context.Context, log zerolog.Logger, 
 	switch {
 	case plan.selection != nil:
 		note, ok := s.selectNewFiles(ctx, log, t, clientName, rawConfig, plan.selection, clientFiles, mayStart)
+		if t.Extra["sonarr_linked"] == true && !ok {
+			if reporter, exists := s.sonarrEpisodes.(interface {
+				Warning(context.Context, uuid.UUID, string)
+			}); exists {
+				reporter.Warning(ctx, t.ID, note)
+			}
+		}
 		if ok {
 			s.storeSelectedFiles(ctx, log, t.ID, plan.selection.hash, plan.files)
 		}

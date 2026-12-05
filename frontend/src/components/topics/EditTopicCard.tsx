@@ -2,13 +2,14 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 
-import { api, type Topic } from "@/lib/api";
+import { api, type Topic, type SonarrSchedule } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { DEFAULT_CHECK_INTERVAL_SEC } from "@/lib/check-interval";
 import { TopicForm, type TopicFormValues } from "./TopicForm";
 
 interface EditTopicCardProps {
   topic: Topic;
+  schedule?: SonarrSchedule;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -16,11 +17,12 @@ interface EditTopicCardProps {
 // Build the form's initial values from an existing topic. The capability
 // fields live in the (PascalCase-serialized) topic's lowercase Extra blob;
 // client_id / download_dir / category are top-level PascalCase fields.
-function initialFrom(topic: Topic): TopicFormValues {
+function initialFrom(topic: Topic, schedule?: SonarrSchedule): TopicFormValues {
   const extra = topic.Extra ?? {};
   const season = extra.start_season;
   const episode = extra.start_episode;
   return {
+	sonarrLink: { instanceId: schedule?.instance_id ?? "", seriesId: schedule ? String(schedule.series_id) : "", seasonNumber: schedule ? String(schedule.season_number) : "" },
     url: topic.URL,
     displayName: topic.DisplayName ?? "",
     quality: extra.quality ?? "",
@@ -46,12 +48,15 @@ function initialFrom(topic: Topic): TopicFormValues {
 // Card wrapping the shared TopicForm for editing an existing topic via
 // PUT /topics/{id}. URL/tracker are immutable (shown read-only by the
 // form). Owns the update mutation; the form owns the field state.
-export function EditTopicCard({ topic, onClose, onSaved }: EditTopicCardProps) {
+export function EditTopicCard({ topic, schedule, onClose, onSaved }: EditTopicCardProps) {
   const [error, setError] = useState<string | null>(null);
 
   const update = useMutation({
-    mutationFn: (v: TopicFormValues) =>
-      api.updateTopic(topic.ID, {
+    mutationFn: async (v: TopicFormValues) => {
+      if (schedule && !v.sonarrLink.instanceId) {
+        await api.del(`/topics/${topic.ID}/sonarr-schedule`);
+      }
+      const updated = await api.updateTopic(topic.ID, {
         // Sent only when edited: a stale name is not a rename (the store would
         // read one and disable following, and revert a tracker title update
         // that landed while the form was open), and a stale flag would restore
@@ -78,7 +83,16 @@ export function EditTopicCard({ topic, onClose, onSaved }: EditTopicCardProps) {
         quality: v.quality || undefined,
         start_season: v.startSeason ? parseInt(v.startSeason, 10) : undefined,
         start_episode: v.startEpisode ? parseInt(v.startEpisode, 10) : undefined,
-      }),
+      });
+      if (v.sonarrLink.instanceId && (!schedule || v.sonarrLink.instanceId !== schedule.instance_id || Number(v.sonarrLink.seriesId) !== schedule.series_id || Number(v.sonarrLink.seasonNumber) !== schedule.season_number)) {
+        await api.put(`/topics/${topic.ID}/sonarr-schedule`, {
+          instance_id: v.sonarrLink.instanceId,
+          series_id: Number(v.sonarrLink.seriesId),
+          season_number: Number(v.sonarrLink.seasonNumber),
+        });
+      }
+      return updated;
+    },
     onSuccess: () => onSaved(),
     onError: (err) => setError(err instanceof Error ? err.message : "Failed"),
   });
@@ -95,7 +109,7 @@ export function EditTopicCard({ topic, onClose, onSaved }: EditTopicCardProps) {
           mode="edit"
           heading="Edit topic"
           submitLabel="Save changes"
-          initial={initialFrom(topic)}
+          initial={initialFrom(topic, schedule)}
           isPending={update.isPending}
           error={error}
           onClose={onClose}

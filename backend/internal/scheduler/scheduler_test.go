@@ -1904,25 +1904,29 @@ func TestRunCheck_ReplaceOnUpdate_KeepData(t *testing.T) {
 }
 
 func TestRunCheck_SonarrReplacementKeepsFilesAfterSuccessfulAdd(t *testing.T) {
-	const oldHash = "1111111111111111111111111111111111111111"
-	const newHash = "c12fe1c06bba254a9dc9f519b335aa7c1367a88a"
-	f := newFixture(t, singlePayloadTracker(newHash))
-	f.topic.Extra = map[string]any{"source": "sonarr"}
-	f.topic.ReplaceOnUpdate = true
-	// A legacy or manually changed flag must not delete Sonarr release files.
-	f.topic.ReplaceDeleteData = true
-	f.deliveries.prior = []*domain.TopicDelivery{{Infohash: oldHash, ClientID: f.topic.ClientID}}
-	f.clientPlugin.onAdd = func() {
-		if f.clientPlugin.removeCalls != 0 {
-			t.Error("old torrent removed before new Add completed")
-		}
-	}
-	f.s.runCheck(context.Background(), f.s.log, f.topic)
-	if f.clientPlugin.addCalls != 1 || f.clientPlugin.removeCalls != 1 {
-		t.Fatalf("add/remove calls = %d/%d, want 1/1", f.clientPlugin.addCalls, f.clientPlugin.removeCalls)
-	}
-	if f.clientPlugin.removeDeleteData {
-		t.Fatal("Sonarr replacement requested deletion of downloaded files")
+	for _, extra := range []map[string]any{{"source": "sonarr"}, {"sonarr_linked": true}} {
+		t.Run(fmt.Sprint(extra), func(t *testing.T) {
+			const oldHash = "1111111111111111111111111111111111111111"
+			const newHash = "c12fe1c06bba254a9dc9f519b335aa7c1367a88a"
+			f := newFixture(t, singlePayloadTracker(newHash))
+			f.topic.Extra = extra
+			f.topic.ReplaceOnUpdate = true
+			// A legacy or manually changed flag must not delete Sonarr release files.
+			f.topic.ReplaceDeleteData = true
+			f.deliveries.prior = []*domain.TopicDelivery{{Infohash: oldHash, ClientID: f.topic.ClientID}}
+			f.clientPlugin.onAdd = func() {
+				if f.clientPlugin.removeCalls != 0 {
+					t.Error("old torrent removed before new Add completed")
+				}
+			}
+			f.s.runCheck(context.Background(), f.s.log, f.topic)
+			if f.clientPlugin.addCalls != 1 || f.clientPlugin.removeCalls != 1 {
+				t.Fatalf("add/remove calls = %d/%d, want 1/1", f.clientPlugin.addCalls, f.clientPlugin.removeCalls)
+			}
+			if f.clientPlugin.removeDeleteData {
+				t.Fatal("Sonarr replacement requested deletion of downloaded files")
+			}
+		})
 	}
 }
 

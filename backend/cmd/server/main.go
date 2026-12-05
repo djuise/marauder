@@ -300,6 +300,8 @@ func run() error {
 	// instance is enabled. See issues #86, #92.
 	sonarrPoller := sonarr.New(logger, master, sonarrInstancesRepo, users, topicsRepo, credsRepo, settingsRepo, cfg.TrackerHTTPTimeout)
 	sonarrPoller.SetSchedules(sonarrSchedulesRepo)
+	sonarrPoller.SetImporter(&sonarr.Importer{Schedules: sonarrSchedulesRepo, Topics: topicsRepo, Deliveries: deliveriesRepo, Clients: clientsRepo, Master: master})
+	sch.SetSonarrEpisodes(&sonarr.EpisodeLookup{Schedules: sonarrSchedulesRepo, Instances: sonarrInstancesRepo, Master: master, Timeout: cfg.TrackerHTTPTimeout})
 	go func() {
 		if err := sonarrPoller.Start(rootCtx); err != nil {
 			logger.Error().Err(err).Msg("sonarr poller exited with error")

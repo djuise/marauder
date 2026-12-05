@@ -305,10 +305,11 @@ type TorrentFile struct {
 // prefixed with the torrent's top folder. Wanted is false for a file marked
 // "do not download".
 type ClientFile struct {
-	Index  int
-	Path   string
-	Size   int64
-	Wanted bool
+	Index    int
+	Path     string
+	Size     int64
+	Wanted   bool
+	Progress float64
 }
 
 // Message is a structured notification body. Link points at the Marauder

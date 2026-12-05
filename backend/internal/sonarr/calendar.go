@@ -2,6 +2,7 @@ package sonarr
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"time"
 
 	"github.com/artyomsv/marauder/backend/internal/db/repo"
@@ -59,6 +60,25 @@ func (p *Poller) syncCalendar(ctx context.Context, inst domain.SonarrInstance) {
 		state, next := planSeason(now, schedule, episodes)
 		if err := p.schedules.SetState(ctx, schedule.TopicID, state, next); err != nil {
 			p.log.Warn().Err(err).Str("topic_id", schedule.TopicID.String()).Msg("persist sonarr schedule failed")
+			continue
+		}
+		if state != "checking" {
+			if warnings, ok := p.schedules.(interface {
+				SetWarning(context.Context, uuid.UUID, string) error
+			}); ok {
+				_ = warnings.SetWarning(ctx, schedule.TopicID, "")
+			}
+		}
+		if state == "checking" && p.importer != nil {
+			schedule.State = state
+			if err := p.importer.Try(ctx, inst, schedule, episodes); err != nil {
+				p.log.Warn().Err(err).Str("topic_id", schedule.TopicID.String()).Msg("sonarr manual import attempt failed")
+				if warnings, ok := p.schedules.(interface {
+					SetWarning(context.Context, uuid.UUID, string) error
+				}); ok {
+					_ = warnings.SetWarning(ctx, schedule.TopicID, "Sonarr import is temporarily unavailable; Marauder will retry. Check Sonarr and qBittorrent connectivity.")
+				}
+			}
 		}
 	}
 }

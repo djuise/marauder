@@ -40,6 +40,7 @@ import (
 	"github.com/artyomsv/marauder/backend/internal/infohash"
 	"github.com/artyomsv/marauder/backend/internal/metrics"
 	"github.com/artyomsv/marauder/backend/internal/plugins/registry"
+	"github.com/artyomsv/marauder/backend/internal/sonarr"
 	"github.com/artyomsv/marauder/backend/internal/trackercreds"
 )
 
@@ -148,15 +149,18 @@ type RunSummary struct {
 
 // Scheduler is the running scheduler service.
 type Scheduler struct {
-	cfg        *config.Config
-	log        zerolog.Logger
-	topics     topicsRepo
-	clients    clientsRepo
-	creds      credentialsRepo
-	deliveries deliveriesRecorder // nil-safe; records what was pushed to a client
-	master     decryptor
-	emit       emitter       // nil-safe; publishes typed lifecycle events
-	domains    domainRotator // nil-safe; reports network-class failures for mirror rotation
+	cfg            *config.Config
+	log            zerolog.Logger
+	topics         topicsRepo
+	clients        clientsRepo
+	creds          credentialsRepo
+	deliveries     deliveriesRecorder // nil-safe; records what was pushed to a client
+	master         decryptor
+	sonarrEpisodes interface {
+		EpisodesForTopic(context.Context, uuid.UUID) (int, []sonarr.Episode, error)
+	}
+	emit    emitter       // nil-safe; publishes typed lifecycle events
+	domains domainRotator // nil-safe; reports network-class failures for mirror rotation
 
 	// Test seams (default to registry.GetTracker / registry.GetClient).
 	lookupTracker trackerLookupFn
@@ -185,6 +189,12 @@ type Scheduler struct {
 	// Live counters for the in-flight run.
 	currentMu sync.Mutex
 	current   *RunSummary
+}
+
+func (s *Scheduler) SetSonarrEpisodes(lookup interface {
+	EpisodesForTopic(context.Context, uuid.UUID) (int, []sonarr.Episode, error)
+}) {
+	s.sonarrEpisodes = lookup
 }
 
 // New constructs a scheduler.
@@ -1108,6 +1118,11 @@ func (s *Scheduler) sendViaClient(ctx context.Context, log zerolog.Logger, cfg *
 		metrics.ClientSubmitTotal.WithLabelValues(cfg.ClientName, "no_plugin").Inc()
 		return "", fmt.Errorf("client plugin %q not installed", cfg.ClientName)
 	}
+	if t.OnlyNewFiles && t.Extra["sonarr_linked"] == true {
+		if _, ok := clientPlugin.(registry.WithFileSelection); !ok {
+			return "", fmt.Errorf("Sonarr only-new-files requires a client with pause and file selection")
+		}
+	}
 	rawConfig, err := s.master.Decrypt(cfg.ConfigEnc, cfg.ConfigNonce)
 	if err != nil {
 		metrics.ClientSubmitTotal.WithLabelValues(cfg.ClientName, "decrypt_error").Inc()
@@ -1262,7 +1277,7 @@ func (s *Scheduler) replacePrevious(ctx context.Context, log zerolog.Logger, t *
 
 	var removed []string
 	deleteData := t.ReplaceDeleteData
-	if source, _ := t.Extra["source"].(string); source == "sonarr" {
+	if source, _ := t.Extra["source"].(string); source == "sonarr" || t.Extra["sonarr_linked"] == true {
 		deleteData = false
 	}
 	for _, res := range s.remover().Remove(ctx, t.UserID, byClient, deleteData) {

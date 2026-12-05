@@ -35,6 +35,7 @@ function wrap() {
 }
 
 const EMPTY: TopicFormValues = {
+	sonarrLink: { instanceId: "", seriesId: "", seasonNumber: "" },
   url: "",
   displayName: "",
   quality: "",

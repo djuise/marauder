@@ -719,10 +719,12 @@ func TestPoller_ManualTopicDoesNotRefreshVariantMetadata(t *testing.T) {
 	past := time.Now().Add(-time.Hour).UTC()
 	inst := baseInstance(srv.URL, owner)
 	inst.LastSeenAt = &past
+	inst.UpdateExisting = true
+	inst.DefaultCategory = "sonarr"
 	ts := &fakeTopics{byURL: map[string]*domain.Topic{
 		fakeURL: {
-			ID: uuid.New(), URL: fakeURL, DisplayName: "Manual",
-			Extra: map[string]any{"provider": "aniliberty", "alias": "example"},
+			ID: uuid.New(), URL: fakeURL, DisplayName: "Manual", Category: "manual",
+			Extra: map[string]any{"provider": "aniliberty", "alias": "example", "sonarr_linked": true},
 		},
 	}}
 

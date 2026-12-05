@@ -21,6 +21,7 @@ interface UpdatePolicyFieldsProps {
   // A folder name is set (issue #225): both versions share the folder, so
   // deleting the replaced version's files would delete the new ones too.
   folderNameSet?: boolean;
+  sonarrLinked?: boolean;
 }
 
 // Replace-on-update (issue #101) and the update policy (issue #205). The two
@@ -32,6 +33,7 @@ export function UpdatePolicyFields({
   episodic,
   unsupportedClient,
   folderNameSet = false,
+  sonarrLinked = false,
 }: UpdatePolicyFieldsProps) {
   const t = useT();
   const set = (patch: Partial<UpdatePolicyValue>) => onChange({ ...value, ...patch });
@@ -46,6 +48,7 @@ export function UpdatePolicyFields({
         <input
           type="checkbox"
           checked={value.replaceOnUpdate}
+          disabled={sonarrLinked}
           onChange={(e) => set({ replaceOnUpdate: e.target.checked })}
         />
         <span>{t("topics.replaceOnUpdate.label")}</span>
@@ -55,8 +58,8 @@ export function UpdatePolicyFields({
         <label className="flex items-center gap-2 pt-1 text-sm">
           <input
             type="checkbox"
-            checked={value.replaceDeleteData && !deleteDataLocked}
-            disabled={deleteDataLocked}
+            checked={value.replaceDeleteData && !deleteDataLocked && !sonarrLinked}
+            disabled={deleteDataLocked || sonarrLinked}
             onChange={(e) => set({ replaceDeleteData: e.target.checked })}
           />
           <span>{t("topics.replaceOnUpdate.deleteData")}</span>

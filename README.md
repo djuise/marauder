@@ -172,6 +172,12 @@ sed -i "s|MARAUDER_MASTER_KEY=.*|MARAUDER_MASTER_KEY=$(openssl rand -base64 32)|
 docker compose --env-file .env up -d   # first run compiles the images
 ```
 
+For later updates of a source checkout on `master`, run
+`./deploy/update.sh` from the repository root. It pulls `origin/master` with
+fast-forward only, rebuilds the images, and starts the Compose stack without
+removing the database volume. The script reads `deploy/.env` by default;
+set `MARAUDER_ENV_FILE` to use another existing env file.
+
 On first start, Marauder creates an admin user from
 `MARAUDER_ADMIN_INITIAL_USERNAME` / `MARAUDER_ADMIN_INITIAL_PASSWORD` in the
 `.env` file. **Change the password after first login and unset those

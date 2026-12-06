@@ -44,6 +44,8 @@ func TestPoller_Create_ReplaceDefaultsPrecedence(t *testing.T) {
 		for _, replace := range choices {
 			for _, deleteData := range choices {
 				t.Run(fmt.Sprintf("%s/replace=%s/delete=%s", global.name, replace.name, deleteData.name), func(t *testing.T) {
+					srv := historyServer(nil)
+					defer srv.Close()
 					settings := &defaultsSettings{value: repo.InstanceSettings{
 						DefaultFollowTrackerTitle: true, DefaultReplaceOnUpdate: global.replace, DefaultReplaceDeleteData: global.deleteData,
 					}}
@@ -56,8 +58,9 @@ func TestPoller_Create_ReplaceDefaultsPrecedence(t *testing.T) {
 						p.settings = settings
 					}
 					p.processURL(context.Background(), domain.SonarrInstance{
+						URL: srv.URL, APIKey: "k",
 						DefaultReplaceOnUpdate: replace.value, DefaultReplaceDeleteData: deleteData.value,
-					}, uuid.New(), HistoryRecord{Data: HistoryData{NzbInfoURL: fakeURL}})
+					}, uuid.New(), HistoryRecord{EpisodeID: 31, Data: HistoryData{NzbInfoURL: fakeURL}})
 					if len(store.created) != 1 {
 						t.Fatalf("created = %d, want 1", len(store.created))
 					}
@@ -134,6 +137,8 @@ func TestPoller_Create_CheckIntervalDefault(t *testing.T) {
 		{name: "settings error", global: 3600, fail: true, want: 900},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			srv := historyServer(nil)
+			defer srv.Close()
 			settings := &defaultsSettings{value: repo.InstanceSettings{DefaultCheckIntervalSec: tc.global}}
 			if tc.fail {
 				settings.err = errors.New("db down")
@@ -143,8 +148,8 @@ func TestPoller_Create_CheckIntervalDefault(t *testing.T) {
 			if !tc.absent {
 				p.settings = settings
 			}
-			p.processURL(context.Background(), domain.SonarrInstance{}, uuid.New(),
-				HistoryRecord{Data: HistoryData{NzbInfoURL: fakeURL}})
+			p.processURL(context.Background(), domain.SonarrInstance{URL: srv.URL, APIKey: "k"}, uuid.New(),
+				HistoryRecord{EpisodeID: 31, Data: HistoryData{NzbInfoURL: fakeURL}})
 			if len(store.created) != 1 {
 				t.Fatalf("created = %d, want 1", len(store.created))
 			}

@@ -196,9 +196,26 @@ func (f *fakeTopics) Update(_ context.Context, id, _ uuid.UUID, displayName *str
 const fakeURL = "https://faketracker.test/forum/viewtopic.php?t=9"
 
 func historyServer(records []HistoryRecord) *httptest.Server {
-	// /history/since returns a bare, unpaginated array.
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(records)
+	// Most poller tests exercise a current Sonarr series without repeating
+	// eligibility fixtures. Individual eligibility tests provide their own API.
+	for i := range records {
+		if records[i].EpisodeID == 0 {
+			records[i].EpisodeID = 31
+		}
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/history/since":
+			_ = json.NewEncoder(w).Encode(records)
+		case "/api/v3/episode/31":
+			_ = json.NewEncoder(w).Encode(Episode{ID: 31, SeriesID: 7, SeasonNumber: 1, EpisodeNumber: 1})
+		case "/api/v3/series/7":
+			_ = json.NewEncoder(w).Encode(Series{ID: 7, Status: "continuing"})
+		case "/api/v3/episode":
+			_ = json.NewEncoder(w).Encode([]Episode{{ID: 31, SeriesID: 7, SeasonNumber: 1, EpisodeNumber: 1, AirDate: time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02")}})
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 }
 
@@ -382,6 +399,8 @@ func TestPoller_CalendarBindingRetryAndImport(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(Episode{ID: 31, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 3})
 		case "/api/v3/episode/32":
 			_ = json.NewEncoder(w).Encode(Episode{ID: 32, SeriesID: 7, SeasonNumber: 2, EpisodeNumber: 4})
+		case "/api/v3/series/7":
+			_ = json.NewEncoder(w).Encode(Series{ID: 7, Status: "continuing"})
 		case "/api/v3/calendar", "/api/v3/episode":
 			fileID := 0
 			if imported.Load() {

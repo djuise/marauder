@@ -86,10 +86,19 @@ type Episode struct {
 type Series struct {
 	ID               int    `json:"id"`
 	Title            string `json:"title"`
+	Status           string `json:"status"`
 	QualityProfileID int    `json:"qualityProfileId"`
 	Seasons          []struct {
 		SeasonNumber int `json:"seasonNumber"`
 	} `json:"seasons"`
+}
+
+func (c *Client) SeriesByID(ctx context.Context, id int) (*Series, error) {
+	var out Series
+	if err := c.getJSON(ctx, fmt.Sprintf("/api/v3/series/%d", id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 type ManualImportCandidate struct {

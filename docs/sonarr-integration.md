@@ -104,6 +104,14 @@ grabbed episode in `sonarr_topic_schedules`. This link survives restarts. A
 failed episode lookup or database write leaves the Grab cursor unchanged so
 the link is retried without creating a second topic.
 
+Before auto-creating a topic, Marauder checks the grabbed episode, its series
+status, and the series' episode dates. It accepts only a continuing/upcoming
+series and its current season, including a torrent that contains just that
+season. A season remains current through its last air date; an announced next
+season becomes current afterwards. Grabs for ended series, older seasons, or
+records without an episode ID are skipped. Sonarr API errors leave the Grab
+cursor unchanged for retry. Existing and manually linked topics are unaffected.
+
 On every enabled-instance poll, Marauder reads `/api/v3/calendar` for a rolling
 180-day window and `/api/v3/episode?seriesId=…` for each linked series. The
 full episode list confirms imports and covers postponed dates or missing

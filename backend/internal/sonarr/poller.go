@@ -320,6 +320,16 @@ func (p *Poller) processURL(ctx context.Context, inst domain.SonarrInstance, own
 		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
 		return fmt.Errorf("lookup topic %q: %w", url, err)
 	}
+	eligible, err := p.eligibleGrab(ctx, inst.URL, inst.APIKey, rec)
+	if err != nil {
+		metrics.SonarrRecordsProcessedTotal.WithLabelValues("error").Inc()
+		return fmt.Errorf("check sonarr grab eligibility for %q: %w", url, err)
+	}
+	if !eligible {
+		p.log.Debug().Str("url", url).Int("episode_id", rec.EpisodeID).Msg("skipped completed or non-current sonarr grab")
+		metrics.SonarrRecordsProcessedTotal.WithLabelValues("ineligible").Inc()
+		return nil
+	}
 
 	follow, replace, interval := p.topicDefaults(ctx, inst)
 	var initialCheckAt *time.Time

@@ -171,6 +171,9 @@ Downloaded video extras that Sonarr does not identify as episodes also stay
 in the download folder for manual review. Marauder keeps their warning visible
 after the main episode imports; it does not assign an unknown video to an
 episode or copy it into the library automatically.
+A filename such as `S01E09` is not enough when Sonarr's series catalogue has
+no episode 9: Marauder reports the missing episode instead of associating the
+file with another episode.
 
 For Sonarr topics created before the calendar migration, Marauder searches Grab
 history from their creation dates and links matching URLs to their instance,

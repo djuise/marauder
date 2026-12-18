@@ -26,7 +26,8 @@ const (
 )
 
 func needsManualVideoReview(warning string) bool {
-	return warning == unmatchedEpisodeVideoWarning || warning == unrecognizedVideoWarning
+	return warning == unmatchedEpisodeVideoWarning || warning == unrecognizedVideoWarning ||
+		strings.HasPrefix(warning, "Sonarr does not list ")
 }
 
 // Importer handles files that Sonarr cannot identify from a release title.
@@ -146,6 +147,7 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 		allPresent, anyPresent := true, false
 		for _, n := range numbers {
 			if episodeIDs[n] <= 0 {
+				warn(fmt.Sprintf("Sonarr does not list S%02dE%02d for this series. Review the episode catalogue or handle this video manually.", schedule.SeasonNumber, n))
 				ok = false
 				break
 			}
@@ -153,7 +155,10 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			allPresent = allPresent && imported[n]
 			anyPresent = anyPresent || imported[n]
 		}
-		if !ok || anyPresent && !allPresent {
+		if !ok {
+			continue
+		}
+		if anyPresent && !allPresent {
 			warn("Sonarr import paused: a multi-episode file overlaps existing library files.")
 			continue
 		}

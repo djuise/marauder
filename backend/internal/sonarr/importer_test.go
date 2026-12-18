@@ -67,8 +67,10 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	const hash = "abcdef123456"
 	const file = "Unrelated.Release.S01E06.mkv"
 	const extra = "Making.Of.mp4"
+	const unlisted = "Айда!.S01E09.Film.o.filme.1080.WEB-DL.x264.mkv"
 	var commands int
 	includeExtra := true
+	includeUnlisted := false
 	progress := 1.0
 	rejection := "Series title mismatch; automatic import is not possible"
 	allowed := true
@@ -79,7 +81,11 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 		case "/api/v3/manualimport":
 			candidate := fmt.Sprintf(`{"path":"/downloads/Pack/%s","relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[]}`, file, file, hash, quality)
 			if r.Method == http.MethodGet {
-				fmt.Fprint(w, "["+candidate+"]")
+				if includeUnlisted {
+					fmt.Fprintf(w, `[{"relativePath":%q,"path":%q},%s]`, unlisted, "/downloads/Pack/"+unlisted, candidate)
+				} else {
+					fmt.Fprint(w, "["+candidate+"]")
+				}
 			} else {
 				candidate = fmt.Sprintf(`{"path":"/downloads/Pack/%s","relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[{"reason":%q}]}`, file, file, hash, quality, rejection)
 				if rejection == "" {
@@ -121,7 +127,9 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 		case "/api/v2/auth/login":
 			fmt.Fprint(w, "Ok.")
 		case "/api/v2/torrents/files":
-			if includeExtra {
+			if includeUnlisted {
+				fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g},{"index":1,"name":"Pack/%s","size":123,"priority":1,"progress":1}]`, file, progress, unlisted)
+			} else if includeExtra {
 				fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g},{"index":1,"name":"Pack/%s","size":123,"priority":1,"progress":1}]`, file, progress, extra)
 			} else {
 				fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g}]`, file, progress)
@@ -158,6 +166,14 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	if store.warning != "" {
 		t.Fatalf("resolved extra video warning remained: %q", store.warning)
 	}
+	includeUnlisted = true
+	if err := importer.Try(context.Background(), inst, schedule, episodes); err != nil {
+		t.Fatal(err)
+	}
+	if store.warning != "Sonarr does not list S01E09 for this series. Review the episode catalogue or handle this video manually." {
+		t.Fatalf("unlisted episode warning = %q", store.warning)
+	}
+	includeUnlisted = false
 	if commands != 1 {
 		t.Fatalf("commands=%d, want 1", commands)
 	}

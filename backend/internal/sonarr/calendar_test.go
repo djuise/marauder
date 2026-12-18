@@ -37,9 +37,10 @@ func TestCalendarKeepsUnmatchedVideoWarningAfterEpisodeImport(t *testing.T) {
 	}))
 	defer srv.Close()
 	inst := baseInstance(srv.URL, uuid.New())
-	manualID, transientID := uuid.New(), uuid.New()
+	manualID, unlistedID, transientID := uuid.New(), uuid.New(), uuid.New()
 	store := &warningSchedules{&fakeSchedules{items: map[uuid.UUID]repo.SonarrSchedule{
 		manualID:    {TopicID: manualID, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 1, State: "checking", LastWarning: unrecognizedVideoWarning},
+		unlistedID:  {TopicID: unlistedID, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 1, State: "checking", LastWarning: "Sonarr does not list S01E09 for this series. Review the episode catalogue or handle this video manually."},
 		transientID: {TopicID: transientID, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 1, State: "checking", LastWarning: "temporary error"},
 	}}}
 	p := New(zerolog.Nop(), nil, nil, nil, nil, nil, nil, 5*time.Second)
@@ -47,6 +48,9 @@ func TestCalendarKeepsUnmatchedVideoWarningAfterEpisodeImport(t *testing.T) {
 	p.syncCalendar(context.Background(), inst)
 	if got := store.items[manualID]; got.State != "season_complete" || got.LastWarning != unrecognizedVideoWarning {
 		t.Fatalf("manual video warning lost: %+v", got)
+	}
+	if got := store.items[unlistedID]; got.State != "season_complete" || got.LastWarning == "" {
+		t.Fatalf("unlisted episode warning lost: %+v", got)
 	}
 	if got := store.items[transientID]; got.State != "season_complete" || got.LastWarning != "" {
 		t.Fatalf("transient warning was not cleared: %+v", got)

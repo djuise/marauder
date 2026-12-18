@@ -1,0 +1,10 @@
+# Copy to docker-compose.extras.yml only after setting
+# MARAUDER_SONARR_EXTRAS_ROOT in deploy/.env. The host path must contain both
+# the qBittorrent download tree and Sonarr series tree on the same filesystem.
+services:
+  backend:
+    environment:
+      MARAUDER_SONARR_EXTRAS_ROOT: ${MARAUDER_SONARR_EXTRAS_ROOT}
+      MARAUDER_SONARR_EXTRAS_PATH_MAP: ${MARAUDER_SONARR_EXTRAS_PATH_MAP:-}
+    volumes:
+      - ${MARAUDER_SONARR_EXTRAS_ROOT}:${MARAUDER_SONARR_EXTRAS_ROOT}

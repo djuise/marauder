@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -71,6 +73,8 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	var commands int
 	includeExtra := true
 	includeUnlisted := false
+	downloadPath := "/downloads/Pack"
+	seriesPath := ""
 	progress := 1.0
 	rejection := "Series title mismatch; automatic import is not possible"
 	allowed := true
@@ -79,22 +83,22 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v3/manualimport":
-			candidate := fmt.Sprintf(`{"path":"/downloads/Pack/%s","relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[]}`, file, file, hash, quality)
+			candidate := fmt.Sprintf(`{"path":%q,"relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[]}`, filepath.Join(downloadPath, file), file, hash, quality)
 			if r.Method == http.MethodGet {
 				if includeUnlisted {
-					fmt.Fprintf(w, `[{"relativePath":%q,"path":%q},%s]`, unlisted, "/downloads/Pack/"+unlisted, candidate)
+					fmt.Fprintf(w, `[{"relativePath":%q,"path":%q},%s]`, unlisted, filepath.Join(downloadPath, unlisted), candidate)
 				} else {
 					fmt.Fprint(w, "["+candidate+"]")
 				}
 			} else {
-				candidate = fmt.Sprintf(`{"path":"/downloads/Pack/%s","relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[{"reason":%q}]}`, file, file, hash, quality, rejection)
+				candidate = fmt.Sprintf(`{"path":%q,"relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[{"reason":%q}]}`, filepath.Join(downloadPath, file), file, hash, quality, rejection)
 				if rejection == "" {
-					candidate = fmt.Sprintf(`{"path":"/downloads/Pack/%s","relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[]}`, file, file, hash, quality)
+					candidate = fmt.Sprintf(`{"path":%q,"relativePath":"%s","downloadId":"%s","quality":%s,"languages":[{"id":1,"name":"English"}],"releaseType":"seasonPack","rejections":[]}`, filepath.Join(downloadPath, file), file, hash, quality)
 				}
 				fmt.Fprint(w, "["+candidate+"]")
 			}
 		case "/api/v3/series":
-			fmt.Fprint(w, `[{"id":7,"title":"Actual Series","qualityProfileId":1}]`)
+			fmt.Fprintf(w, `[{"id":7,"title":"Actual Series","path":%q,"qualityProfileId":1}]`, seriesPath)
 		case "/api/v3/episode":
 			fmt.Fprint(w, `[{"id":6,"seasonNumber":1,"episodeNumber":6,"hasFile":false,"episodeFileId":0}]`)
 		case "/api/v3/qualityprofile/1":
@@ -210,5 +214,28 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	}
 	if commands != 1 {
 		t.Fatal("Sonarr quality profile was ignored")
+	}
+	root := t.TempDir()
+	downloadPath = filepath.Join(root, "downloads", "Pack")
+	seriesPath = filepath.Join(root, "series", "Ayda")
+	for _, dir := range []string{downloadPath, seriesPath} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(downloadPath, unlisted), make([]byte, 123), 0644); err != nil {
+		t.Fatal(err)
+	}
+	importer.ExtrasRoot = root
+	schedule.State = "season_complete"
+	includeUnlisted = true
+	if err := importer.Try(context.Background(), inst, schedule, episodes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(seriesPath, "behind the scenes", unlisted)); err != nil {
+		t.Fatalf("completed documentary not visible to Jellyfin: %v", err)
+	}
+	if commands != 1 {
+		t.Fatal("extra triggered Sonarr import")
 	}
 }

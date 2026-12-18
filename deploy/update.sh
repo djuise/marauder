@@ -5,6 +5,7 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 compose_file="$repo_root/deploy/docker-compose.yml"
+extras_compose_file="$repo_root/deploy/docker-compose.extras.yml"
 env_file="${MARAUDER_ENV_FILE:-$repo_root/deploy/.env}"
 
 if [[ ! -f "$env_file" ]]; then
@@ -28,8 +29,12 @@ printf 'Pulling origin/master...\n'
 git -C "$repo_root" pull --ff-only origin master
 
 printf 'Rebuilding and starting Marauder...\n'
+compose_args=(-f "$compose_file")
+if [[ -f "$extras_compose_file" ]]; then
+  compose_args+=(-f "$extras_compose_file")
+fi
 docker compose --project-directory "$repo_root/deploy" \
-  --env-file "$env_file" -f "$compose_file" \
+  --env-file "$env_file" "${compose_args[@]}" \
   up -d --build --wait
 
 printf 'Marauder is up to date.\n'

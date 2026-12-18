@@ -84,6 +84,8 @@ type Config struct {
 	// dialling directly — which Cloudflare blocks.
 	FlareSolverrURL     string        `env:"MARAUDER_FLARESOLVERR_URL" envDefault:""`
 	FlareSolverrTimeout time.Duration `env:"MARAUDER_FLARESOLVERR_TIMEOUT" envDefault:"60s"`
+	SonarrExtrasRoot    string        `env:"MARAUDER_SONARR_EXTRAS_ROOT" envDefault:""`
+	SonarrExtrasPathMap string        `env:"MARAUDER_SONARR_EXTRAS_PATH_MAP" envDefault:""`
 }
 
 // Load reads configuration from environment variables and validates it.

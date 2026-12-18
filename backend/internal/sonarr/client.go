@@ -86,6 +86,7 @@ type Episode struct {
 type Series struct {
 	ID               int    `json:"id"`
 	Title            string `json:"title"`
+	Path             string `json:"path"`
 	Status           string `json:"status"`
 	QualityProfileID int    `json:"qualityProfileId"`
 	Seasons          []struct {

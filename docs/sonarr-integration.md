@@ -98,6 +98,28 @@ See [Replace previous version on update](replace-on-update.md#defaults-for-new-t
 
 ## Calendar-driven season checks
 
+### Documentary extras in Jellyfin
+
+Sonarr cannot import a documentary that is absent from its episode catalogue.
+Marauder can instead hardlink a **fully downloaded** video with an explicit
+documentary marker (`Film.o.filme`, `making of`, `behind the scenes`, or
+`featurette`) into the linked series' `behind the scenes` folder. The source
+stays in qBittorrent; deleting the torrent's data later leaves the library
+link intact. Other unlisted videos remain warnings for manual review. This
+is separate from Sonarr's episode import and quality profile.
+
+This feature is off until `MARAUDER_SONARR_EXTRAS_ROOT` is set to an absolute
+path containing both downloads and series on the same filesystem. The backend
+needs that root mounted read-write at the same path. For the source-based
+stack, copy `deploy/docker-compose.extras.yml.example` to
+`deploy/docker-compose.extras.yml`; `deploy/update.sh` loads the local
+override automatically. If Sonarr reports container paths such as `/downloads`
+and `/series`, set `MARAUDER_SONARR_EXTRAS_PATH_MAP` to
+`/downloads=/mnt/hdd-storage/downloads;/series=/mnt/hdd-storage/series`.
+The root and mapping belong in local `deploy/.env`, which is ignored by Git.
+If the mount or mapping is wrong, Marauder leaves the file untouched and shows
+a warning. Hardlinks require downloads and series to share a filesystem.
+
 For new Sonarr Grab events that include an `episodeId`, Marauder resolves the
 episode through Sonarr and stores the instance, series, season, and first
 grabbed episode in `sonarr_topic_schedules`. This link survives restarts. A

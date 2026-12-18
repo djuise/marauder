@@ -27,7 +27,7 @@ const (
 
 func needsManualVideoReview(warning string) bool {
 	return warning == unmatchedEpisodeVideoWarning || warning == unrecognizedVideoWarning ||
-		strings.HasPrefix(warning, "Sonarr does not list ")
+		strings.HasPrefix(warning, "Sonarr does not list ") || strings.HasPrefix(warning, "Jellyfin extra could not be linked:")
 }
 
 // Importer handles files that Sonarr cannot identify from a release title.
@@ -46,6 +46,13 @@ type Importer struct {
 		GetDefault(context.Context, uuid.UUID) (*domain.Client, error)
 	}
 	Master *crypto.MasterKey
+	// ExtrasRoot enables linking completed documentary videos into Jellyfin's
+	// "behind the scenes" folder. Sonarr download and series paths must both
+	// be visible under this absolute, writable media root.
+	ExtrasRoot string
+	// ExtrasPathMap maps Sonarr container paths to paths visible to Marauder.
+	// Format: /downloads=/mnt/media/downloads;/series=/mnt/media/series.
+	ExtrasPathMap string
 }
 
 func (i *Importer) warn(ctx context.Context, id uuid.UUID, msg string) {
@@ -53,7 +60,7 @@ func (i *Importer) warn(ctx context.Context, id uuid.UUID, msg string) {
 }
 
 func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule repo.SonarrSchedule, episodes []Episode) error {
-	if schedule.TopicStatus == string(domain.TopicStatusPaused) || schedule.State != "checking" {
+	if schedule.TopicStatus == string(domain.TopicStatusPaused) || (schedule.State != "checking" && i.ExtrasRoot == "") {
 		return nil
 	}
 	topic, err := i.Topics.GetByID(ctx, schedule.TopicID, nil)
@@ -106,9 +113,11 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 		return err
 	}
 	profileID := 0
+	seriesPath := ""
 	for _, s := range series {
 		if s.ID == schedule.SeriesID {
 			profileID = s.QualityProfileID
+			seriesPath = s.Path
 			break
 		}
 	}
@@ -137,6 +146,33 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 		}
 		if file, matched := completedClientFile(files, relative); matched {
 			seenVideo[file.Path] = true
+		}
+		if i.ExtrasRoot != "" && isDocumentaryExtra(relative) {
+			file, matched := completedClientFile(files, relative)
+			if matched && file.Wanted && file.Progress >= 1 && file.Size > 0 {
+				if !candidateMatchesClientPath(candidate.Path, file.Path) {
+					warn("Jellyfin extra could not be linked: Sonarr and qBittorrent file paths do not match")
+				} else if err := linkDocumentaryExtra(i.ExtrasRoot, remapSonarrPath(candidate.Path, i.ExtrasPathMap), remapSonarrPath(seriesPath, i.ExtrasPathMap), file.Size); err != nil {
+					warn("Jellyfin extra could not be linked: " + err.Error())
+				}
+			}
+			continue
+		}
+		if schedule.State != "checking" {
+			if isVideoFile(relative) {
+				numbers, parsed := FileEpisodeNumbers(relative, schedule.SeasonNumber)
+				if !parsed {
+					warn(unmatchedEpisodeVideoWarning)
+				} else {
+					for _, n := range numbers {
+						if episodeIDs[n] <= 0 {
+							warn(fmt.Sprintf("Sonarr does not list S%02dE%02d for this series. Review the episode catalogue or handle this video manually.", schedule.SeasonNumber, n))
+							break
+						}
+					}
+				}
+			}
+			continue
 		}
 		numbers, ok := FileEpisodeNumbers(relative, schedule.SeasonNumber)
 		if !ok {

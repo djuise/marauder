@@ -13,6 +13,7 @@ Thumbs.db
 .env.*
 !.env.example
 !deploy/.env.example
+deploy/docker-compose.extras.yml
 
 # Go
 /backend/bin/

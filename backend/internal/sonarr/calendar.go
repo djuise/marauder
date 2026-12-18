@@ -69,7 +69,7 @@ func (p *Poller) syncCalendar(ctx context.Context, inst domain.SonarrInstance) {
 				_ = warnings.SetWarning(ctx, schedule.TopicID, "")
 			}
 		}
-		if state == "checking" && p.importer != nil {
+		if p.importer != nil {
 			schedule.State = state
 			if err := p.importer.Try(ctx, inst, schedule, episodes); err != nil {
 				p.log.Warn().Err(err).Str("topic_id", schedule.TopicID.String()).Msg("sonarr manual import attempt failed")

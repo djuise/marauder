@@ -2,6 +2,7 @@ package sonarr
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,46 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
+
+type warningSchedules struct{ *fakeSchedules }
+
+func (s *warningSchedules) SetWarning(_ context.Context, topicID uuid.UUID, warning string) error {
+	item := s.items[topicID]
+	item.LastWarning = warning
+	s.items[topicID] = item
+	return nil
+}
+
+func TestCalendarKeepsUnmatchedVideoWarningAfterEpisodeImport(t *testing.T) {
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/calendar":
+			_ = json.NewEncoder(w).Encode([]Episode{})
+		case "/api/v3/episode":
+			_ = json.NewEncoder(w).Encode([]Episode{{ID: 31, SeriesID: 7, SeasonNumber: 1, EpisodeNumber: 1,
+				AirDate: today.Format("2006-01-02"), HasFile: true, EpisodeFileID: 91}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	inst := baseInstance(srv.URL, uuid.New())
+	manualID, transientID := uuid.New(), uuid.New()
+	store := &warningSchedules{&fakeSchedules{items: map[uuid.UUID]repo.SonarrSchedule{
+		manualID:    {TopicID: manualID, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 1, State: "checking", LastWarning: unrecognizedVideoWarning},
+		transientID: {TopicID: transientID, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 1, State: "checking", LastWarning: "temporary error"},
+	}}}
+	p := New(zerolog.Nop(), nil, nil, nil, nil, nil, nil, 5*time.Second)
+	p.SetSchedules(store)
+	p.syncCalendar(context.Background(), inst)
+	if got := store.items[manualID]; got.State != "season_complete" || got.LastWarning != unrecognizedVideoWarning {
+		t.Fatalf("manual video warning lost: %+v", got)
+	}
+	if got := store.items[transientID]; got.State != "season_complete" || got.LastWarning != "" {
+		t.Fatalf("transient warning was not cleared: %+v", got)
+	}
+}
 
 func TestPlanSeason(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
@@ -80,7 +121,7 @@ func TestCalendarAPIErrorKeepsLastKnownSchedule(t *testing.T) {
 			defer srv.Close()
 			id := uuid.New()
 			inst := baseInstance(srv.URL, uuid.New())
-			old := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+			old := time.Now().UTC().Truncate(24 * time.Hour).Add(7 * 24 * time.Hour)
 			store := &fakeSchedules{items: map[uuid.UUID]repo.SonarrSchedule{id: {
 				TopicID: id, InstanceID: inst.ID, SeriesID: 7, SeasonNumber: 2,
 				FirstEpisodeNumber: 3, State: "waiting", NextEpisodeAt: &old,

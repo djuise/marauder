@@ -66,7 +66,9 @@ func (f importClientFake) GetDefault(_ context.Context, _ uuid.UUID) (*domain.Cl
 func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	const hash = "abcdef123456"
 	const file = "Unrelated.Release.S01E06.mkv"
+	const extra = "Making.Of.mp4"
 	var commands int
+	includeExtra := true
 	progress := 1.0
 	rejection := "Series title mismatch; automatic import is not possible"
 	allowed := true
@@ -119,7 +121,11 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 		case "/api/v2/auth/login":
 			fmt.Fprint(w, "Ok.")
 		case "/api/v2/torrents/files":
-			fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g}]`, file, progress)
+			if includeExtra {
+				fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g},{"index":1,"name":"Pack/%s","size":123,"priority":1,"progress":1}]`, file, progress, extra)
+			} else {
+				fmt.Fprintf(w, `[{"index":0,"name":"Pack/%s","size":123,"priority":1,"progress":%g}]`, file, progress)
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -142,8 +148,15 @@ func TestImporter_TitleMismatchUsesExplicitEpisodeAndCopy(t *testing.T) {
 	if err := importer.Try(context.Background(), inst, schedule, episodes); err != nil {
 		t.Fatal(err)
 	}
+	if store.warning != unrecognizedVideoWarning {
+		t.Fatalf("extra video warning lost after episode import: %q", store.warning)
+	}
+	includeExtra = false
 	if err := importer.Try(context.Background(), inst, schedule, episodes); err != nil {
 		t.Fatal(err)
+	}
+	if store.warning != "" {
+		t.Fatalf("resolved extra video warning remained: %q", store.warning)
 	}
 	if commands != 1 {
 		t.Fatalf("commands=%d, want 1", commands)

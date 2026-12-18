@@ -62,7 +62,7 @@ func (p *Poller) syncCalendar(ctx context.Context, inst domain.SonarrInstance) {
 			p.log.Warn().Err(err).Str("topic_id", schedule.TopicID.String()).Msg("persist sonarr schedule failed")
 			continue
 		}
-		if state != "checking" {
+		if state != "checking" && !needsManualVideoReview(schedule.LastWarning) {
 			if warnings, ok := p.schedules.(interface {
 				SetWarning(context.Context, uuid.UUID, string) error
 			}); ok {

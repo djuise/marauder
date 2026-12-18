@@ -167,6 +167,10 @@ A multi-episode file overlapping an already imported episode remains for
 manual review to avoid replacing library data. Sonarr must be able to see
 the qBittorrent download through its configured category and remote path
 mapping; otherwise Marauder shows a warning.
+Downloaded video extras that Sonarr does not identify as episodes also stay
+in the download folder for manual review. Marauder keeps their warning visible
+after the main episode imports; it does not assign an unknown video to an
+episode or copy it into the library automatically.
 
 For Sonarr topics created before the calendar migration, Marauder searches Grab
 history from their creation dates and links matching URLs to their instance,

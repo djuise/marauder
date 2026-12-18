@@ -20,6 +20,15 @@ type importScheduleStore interface {
 	ClaimImport(context.Context, uuid.UUID, string, string, time.Duration) (bool, error)
 }
 
+const (
+	unmatchedEpisodeVideoWarning = "Sonarr import paused: a completed file could not be matched to episodes."
+	unrecognizedVideoWarning     = "Sonarr did not recognize a downloaded video file as an episode. Review extra videos in qBittorrent and Sonarr manually."
+)
+
+func needsManualVideoReview(warning string) bool {
+	return warning == unmatchedEpisodeVideoWarning || warning == unrecognizedVideoWarning
+}
+
 // Importer handles files that Sonarr cannot identify from a release title.
 // Every candidate must pass Sonarr's own reprocess decisions and its quality
 // profile. It never requests a move or deletes a download.
@@ -113,14 +122,24 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			episodeIDs[ep.EpisodeNumber] = ep.ID
 		}
 	}
+	warning := ""
+	warn := func(msg string) {
+		if warning == "" {
+			warning = msg
+		}
+	}
+	seenVideo := make(map[string]bool, len(candidates))
 	for _, candidate := range candidates {
 		relative := candidate.RelativePath
 		if relative == "" {
 			relative = path.Base(strings.ReplaceAll(candidate.Path, "\\", "/"))
 		}
+		if file, matched := completedClientFile(files, relative); matched {
+			seenVideo[file.Path] = true
+		}
 		numbers, ok := FileEpisodeNumbers(relative, schedule.SeasonNumber)
 		if !ok {
-			i.warn(ctx, topic.ID, "Sonarr import paused: a completed file could not be matched to episodes.")
+			warn(unmatchedEpisodeVideoWarning)
 			continue
 		}
 		ids := make([]int, 0, len(numbers))
@@ -135,7 +154,7 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			anyPresent = anyPresent || imported[n]
 		}
 		if !ok || anyPresent && !allPresent {
-			i.warn(ctx, topic.ID, "Sonarr import paused: a multi-episode file overlaps existing library files.")
+			warn("Sonarr import paused: a multi-episode file overlaps existing library files.")
 			continue
 		}
 		if allPresent {
@@ -146,7 +165,7 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			continue
 		}
 		if candidate.Path == "" || candidate.DownloadID == "" || len(candidate.Quality) == 0 || len(candidate.Languages) == 0 {
-			i.warn(ctx, topic.ID, "Sonarr import paused: missing file metadata from Sonarr.")
+			warn("Sonarr import paused: missing file metadata from Sonarr.")
 			continue
 		}
 		choice := ManualImportChoice{ManualImportCandidate: candidate, SeriesID: schedule.SeriesID, SeasonNumber: schedule.SeasonNumber, EpisodeIDs: ids}
@@ -162,15 +181,15 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			}
 		}
 		if blocked != "" {
-			i.warn(ctx, topic.ID, "Sonarr rejected the file: "+blocked)
+			warn("Sonarr rejected the file: " + blocked)
 			continue
 		}
 		if checked.Path != choice.Path || checked.DownloadID != choice.DownloadID {
-			i.warn(ctx, topic.ID, "Sonarr import paused: file identity changed during validation.")
+			warn("Sonarr import paused: file identity changed during validation.")
 			continue
 		}
 		if len(checked.Quality) == 0 || len(checked.Languages) == 0 {
-			i.warn(ctx, topic.ID, "Sonarr import paused: quality or language could not be determined.")
+			warn("Sonarr import paused: quality or language could not be determined.")
 			continue
 		}
 		allowed, err := sonarrClient.QualityAllowed(ctx, profileID, checked.Quality)
@@ -178,7 +197,7 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 			return err
 		}
 		if !allowed {
-			i.warn(ctx, topic.ID, "Sonarr quality profile does not allow this file.")
+			warn("Sonarr quality profile does not allow this file.")
 			continue
 		}
 		// Sonarr's normal Completed Download Handling may race this poll.
@@ -218,9 +237,24 @@ func (i *Importer) Try(ctx context.Context, inst domain.SonarrInstance, schedule
 		if err := sonarrClient.QueueManualImport(ctx, choice); err != nil {
 			return err
 		}
-		i.warn(ctx, topic.ID, "")
 	}
+	for _, file := range files {
+		if file.Wanted && file.Progress >= 1 && isVideoFile(file.Path) && !seenVideo[file.Path] {
+			warn(unrecognizedVideoWarning)
+			break
+		}
+	}
+	i.warn(ctx, topic.ID, warning)
 	return nil
+}
+
+func isVideoFile(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".wmv", ".webm":
+		return true
+	default:
+		return false
+	}
 }
 
 // Explicit user binding resolves only a title mismatch. Every quality,
